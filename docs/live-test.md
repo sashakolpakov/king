@@ -94,3 +94,33 @@ for guests. Logs are local, ignored by Git, and can be deleted after the audit.
 Physical Mac/Windows success is pending until both participants actually join
 and report the result. Synthetic Chromium tests are kept as regression checks
 and do not substitute for this test.
+
+## Opt-in Mac background-tab regression
+
+With Google Chrome installed, run this separately from other browser load tests:
+
+```sh
+KINGRT_TEST_BACKGROUND=1 node --test test/background.spec.mjs
+```
+
+Normal test runs skip this check. Opting in opens an owned Chrome window and
+an ephemeral local room, using fake camera and microphone devices. It leaves
+the user's browser and live rooms alone and closes its browser/profile afterward.
+Both test peers mute remote playback before media arrives, so test audio stays
+silent while real decoded audio buffers continue completing.
+
+The check measures five seconds in the foreground, thirty seconds with a real
+sibling tab selected, and five seconds after returning. It verifies actual
+`document.visibilityState`, live tracks, open links, fresh rendered video and
+at least eighteen real audio completions per second in each direction.
+Concealment does not satisfy this rate. Capture levels, track/context events,
+phase snapshots and cleanup results are saved to
+`test-results/background-<timestamp>/proof.json`.
+
+This launches native sandboxed Chrome and attaches with
+`connectOverCDP({noDefaults:true})`: Playwright otherwise enables focus emulation
+and background-throttling overrides that can keep a tab artificially visible.
+No autoplay, audio-muting or background-policy overrides are used. This covers
+two app tabs sharing one owned Chrome context on a Mac with synthetic capture;
+it does not establish physical microphone audibility, minimized-window behavior,
+long-term throttling or Windows behavior.
