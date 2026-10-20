@@ -1,5 +1,0 @@
-#include "cloud_gcs_runtime/config_and_url.inc"
-#include "cloud_gcs_runtime/response_error_mapping.inc"
-#include "cloud_gcs_runtime/http_request.inc"
-#include "cloud_gcs_runtime/metadata_and_head.inc"
-#include "cloud_gcs_runtime/request_url_helpers.inc"

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#15161d"><title>KingRT — a room for your people</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header><a class="brand" href="/" aria-label="KingRT home"><span class="crown">♛</span>King<span>RT</span></a><div class="head-status"><span class="dot"></span><span id="connection">Local mesh calls</span></div></header>
+  <main>
+    <section id="lobby" class="lobby">
+      <div class="intro"><span class="eyebrow">A LITTLE CLOSER, FROM ANYWHERE</span><h1>A room for<br>your people<span>.</span></h1><p>Good conversations need a little space.<br>Make yours, share a link, and settle in.</p>
+        <div class="preview"><video id="preview" autoplay muted playsinline></video><div id="preview-placeholder" class="preview-placeholder"><span>♛</span><p>Your seat is ready</p><button id="preview-button" class="subtle" type="button">Check camera & microphone</button></div><span class="preview-label">You · before you join</span></div>
+      </div>
+      <form id="join-form" class="join-card"><span class="eyebrow">COME ON IN</span><h2>Make yourself at home.</h2><p>Up to 10 people. One shared room.</p><label for="name">Your name</label><input id="name" name="name" autocomplete="given-name" placeholder="What should we call you?" maxlength="40" required>
+        <label for="room">Room</label><div class="room-field"><span>#</span><input id="room" name="room" pattern="[a-zA-Z0-9_\-]{1,80}" maxlength="80" required aria-describedby="room-hint"></div><small id="room-hint">Anyone with the room link can join.</small>
+        <div class="device-options"><label><input id="microphone" type="checkbox" checked> Microphone</label><label><input id="camera" type="checkbox" checked> Camera</label></div>
+        <button id="join" class="primary" type="submit">Join room <span>↗</span></button><p id="join-error" class="error" role="alert"></p>
+        <div class="card-note"><span>◈</span><span>Connected through your peers.<br>Your host coordinates the room.</span></div>
+      </form>
+    </section>
+    <section id="call" class="call" hidden><div class="room-heading"><div><span class="eyebrow">YOU’RE IN GOOD COMPANY</span><h1 id="room-title">Your room</h1></div><button id="invite" class="subtle">Copy invite link ↗</button></div>
+      <div id="tiles" class="tiles"><article class="tile local-tile" id="local-tile"><video id="local-video" autoplay muted playsinline></video><div class="tile-placeholder">You</div><div class="tile-label"><span id="local-name">You</span><span id="local-flags"></span></div></article></div>
+      <div class="call-footer"><div id="room-status" aria-live="polite">Connecting to your people…</div><div class="controls"><button id="toggle-mic" aria-pressed="true">Mic on</button><button id="toggle-camera" aria-pressed="true">Camera on</button><button id="resume-audio" hidden>Enable sound</button><button id="leave" class="danger">Leave room</button></div><details class="diagnostics"><summary>Connection details</summary><p id="stats">Waiting for peers</p><button id="repair" class="subtle">Repair connections</button></details></div>
+    </section>
+    <div id="secure-notice" class="notice" hidden>Camera and microphone need a secure connection. Open this host’s HTTPS address and trust its certificate. <a href="/setup.html">Connection setup</a></div>
+    <div id="toast" class="toast" role="status" hidden></div>
+  </main><footer><span>A SMALL ROOM. A BETTER CONNECTION.</span><a href="/setup.html">Hosting & connection setup ↗</a></footer>
+  <script type="module" src="/src/app.js"></script>
+</body></html>

@@ -1,0 +1,5 @@
+#!/bin/sh
+# The managed workspace protects the top-level .git path. Keep the fetched
+# repository metadata in the writable local data directory instead.
+task_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+exec git --git-dir="$task_root/.kingrt/repository.git" --work-tree="$task_root" "$@"

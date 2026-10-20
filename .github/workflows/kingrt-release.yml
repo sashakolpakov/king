@@ -1,0 +1,87 @@
+name: KingRT installers
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kingrt-installers-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  installers:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows-x64, runner: windows-2022, target: '--win --x64' }
+          - { name: Windows-arm64, runner: windows-11-arm, target: '--win --arm64' }
+          - { name: macOS-arm64, runner: macos-15, target: '--mac --arm64' }
+          - { name: macOS-x64, runner: macos-15-intel, target: '--mac --x64' }
+          - { name: Linux-x64, runner: ubuntu-24.04, target: '--linux --x64' }
+          - { name: Linux-arm64, runner: ubuntu-24.04-arm, target: '--linux --arm64' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Prepare native packaging tools
+        run: node desktop/prepare-tools.cjs
+      - name: Verify tag matches package version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: node -e "if(process.env.GITHUB_REF_NAME !== 'v' + require('./package.json').version) process.exit(1)"
+      - name: Test coordinator and protocol
+        run: npm test
+      - name: Build installers
+        run: npm run dist -- ${{ matrix.target }} --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Verify macOS application signature
+        if: runner.os == 'macOS'
+        run: codesign --verify --deep --strict "dist/mac${{ runner.arch == 'ARM64' && '-arm64' || '' }}/KingRT.app"
+      - name: Smoke test packaged host (Windows and macOS)
+        if: runner.os != 'Linux'
+        run: node desktop/smoke.cjs --packaged
+        env:
+          KINGRT_DESKTOP_AUDIT: '1'
+      - name: Install Linux desktop test dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libgtk-3-0t64 libnss3 libasound2t64 libgbm1 libxss1 libxtst6
+          # Let Chromium's sandbox create a namespace on this ephemeral runner.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Smoke test packaged host (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a node desktop/smoke.cjs --packaged
+        env:
+          KINGRT_DESKTOP_AUDIT: '1'
+      - name: Audit packaged runtime content
+        run: node desktop/verify-installers.cjs
+      - name: Write installer checksums
+        run: node desktop/checksums.cjs
+      - name: Upload installers and checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: KingRT-${{ matrix.name }}
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+          path: |
+            dist/*.exe
+            dist/*.dmg
+            dist/*.zip
+            dist/*.AppImage
+            dist/*.deb
+            dist/SHA256SUMS-*.txt
+            test-results/packaging-proof.json

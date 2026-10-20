@@ -1,5 +1,0 @@
-#include "object_store_metadata_headers_and_upload_api/header_validation_and_metadata_headers.inc"
-#include "object_store_metadata_headers_and_upload_api/begin_upload_session.inc"
-#include "object_store_metadata_headers_and_upload_api/append_chunk.inc"
-#include "object_store_metadata_headers_and_upload_api/complete_upload.inc"
-#include "object_store_metadata_headers_and_upload_api/abort_and_status.inc"

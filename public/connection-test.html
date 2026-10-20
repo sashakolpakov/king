@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>KingRT connection test</title><link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header><a class="brand" href="/"><span class="crown">♛</span>King<span>RT</span></a><span class="head-status">Connection test</span></header>
+  <main class="setup">
+    <span class="eyebrow">ONE BROWSER. ONE AUTOMATED PEER.</span>
+    <h1>Check this browser’s connection.</h1>
+    <p>Run a 30-second test using a moving test picture and silent audio. Your camera and microphone stay off by default. An automated peer can join the same room to check delivery in both directions.</p>
+    <form id="test-form" class="join-card">
+      <label for="room">Test room</label><input id="room" name="room" pattern="[a-zA-Z0-9_\-]{1,80}" maxlength="80" required>
+      <small>Use the room supplied with your test link. The connection test stays separate from your call.</small>
+      <div class="device-options"><label><input id="compare-devices" type="checkbox"> Compare with my camera and microphone</label></div>
+      <small>Selecting the comparison requests device access and shares those devices with the peer in this test room.</small>
+      <button id="start-test" class="primary" type="submit">Start test <span>↗</span></button>
+      <div class="controls"><button id="stop-test" type="button" disabled>Stop test</button><button id="copy-link" type="button">Copy test link</button></div>
+    </form>
+    <section aria-labelledby="result-heading">
+      <h2 id="result-heading">Result</h2><p id="status" role="status" aria-live="polite">Ready. No devices are in use.</p>
+      <dl><dt>Browser</dt><dd id="browser-name"></dd><dt>Secure context</dt><dd id="secure-context"></dd><dt>Local candidate check</dt><dd id="local-result">Not started</dd><dt>Peer delivery</dt><dd id="delivery-result">Not started</dd></dl>
+      <p id="test-error" class="error" role="alert"></p>
+      <div class="controls"><button id="copy-report" type="button" disabled>Copy report</button><button id="download-report" type="button" disabled>Download report</button></div>
+      <details><summary>Diagnostic report</summary><p>Connection states, counters, and browser information only. The report excludes media content, SDP text, ICE addresses, device names, and device identifiers.</p><p><code id="report" class="fingerprint">No report yet.</code></p></details>
+    </section>
+    <p><a href="/setup.html">Connection setup</a> · <a href="/">Back to calls</a></p>
+  </main>
+  <script type="module" src="/src/connection-test.js"></script>
+</body>
+</html>

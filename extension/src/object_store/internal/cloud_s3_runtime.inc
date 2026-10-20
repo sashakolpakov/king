@@ -1,5 +1,0 @@
-#include "cloud_s3_runtime/libcurl_loader.inc"
-#include "cloud_s3_runtime/http_response_buffers.inc"
-#include "cloud_s3_runtime/credentials_and_runtime_config.inc"
-#include "cloud_s3_runtime/url_and_error_mapping.inc"
-#include "cloud_s3_runtime/http_request.inc"

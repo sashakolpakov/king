@@ -1,5 +1,0 @@
-#include "cloud_s3_crud/writes.inc"
-#include "cloud_s3_crud/reads.inc"
-#include "cloud_s3_crud/delete_paths.inc"
-#include "cloud_s3_crud/list_and_xml.inc"
-#include "cloud_s3_crud/rehydrate_stats.inc"

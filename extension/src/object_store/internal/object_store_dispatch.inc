@@ -1,7 +1,0 @@
-#include "object_store_dispatch/write_from_file.inc"
-#include "object_store_dispatch/write_object.inc"
-#include "object_store_dispatch/read_object.inc"
-#include "object_store_dispatch/read_to_stream.inc"
-#include "object_store_dispatch/read_range.inc"
-#include "object_store_dispatch/remove_object.inc"
-#include "object_store_dispatch/list_object.inc"

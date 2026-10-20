@@ -1,5 +1,0 @@
-#include "cloud_azure_crud/writes.inc"
-#include "cloud_azure_crud/reads.inc"
-#include "cloud_azure_crud/delete_paths.inc"
-#include "cloud_azure_crud/list_and_xml.inc"
-#include "cloud_azure_crud/rehydrate_stats.inc"

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'">
+  <title>KingRT Host</title>
+  <link rel="stylesheet" href="dashboard.css">
+  <script src="dashboard.js" defer></script>
+</head>
+<body>
+  <main>
+    <header><img src="assets/icon.png" alt="" width="56" height="56"><div><p class="eyebrow">YOUR COMPUTER. YOUR CALL.</p><h1>KingRT Host</h1></div></header>
+    <section class="status-card" aria-live="polite"><span id="status-indicator" class="indicator"></span><div><h2 id="status-label">Starting…</h2><p id="status-message">Starting your local call server…</p></div></section>
+    <section>
+      <h2>Bring everyone together</h2>
+      <p>Your friends join in their browsers. You only need to install the host on this computer.</p>
+      <label for="room">Room name</label><input id="room" value="friends" maxlength="64" pattern="[a-zA-Z0-9_-]{1,64}" autocomplete="off" spellcheck="false">
+      <button id="open-call" class="primary" disabled>Open my call in browser</button>
+      <h3>Invite people on your network</h3>
+      <div id="lan-links"><p class="muted">Network links will appear when the server is ready.</p></div>
+      <p class="small">Everyone needs to be on the same local network, or a network that can reach this computer. Choose your Wi-Fi or Ethernet address if several appear. Keep this window open during the call.</p>
+    </section>
+    <details>
+      <summary>Set up camera access on another device</summary>
+      <p>The host creates a local HTTPS certificate. Before joining for the first time, each guest must trust the host certificate in their operating system or browser. An untrusted connection can prevent camera and microphone access.</p>
+      <p>Export a public guest certificate, share it with your guest, and check its SHA-256 fingerprint:</p>
+      <code id="certificate-fingerprint" class="fingerprint">Available when the server is ready.</code>
+      <p>On Windows, open the .cer file, select Install Certificate → Current User, then place it in Trusted Root Certification Authorities. On macOS, import it into Keychain Access and set its trust to Always Trust. On Linux, use your browser or operating system's certificate authority settings. Restart the guest browser after importing.</p>
+      <p>The export contains only the public certificate. Private keys stay on this computer. The browser call page includes setup instructions for phones.</p>
+      <button id="certificate">Export guest certificate</button>
+    </details>
+    <details>
+      <summary>Server settings</summary>
+      <div class="port-row"><label>Local HTTP port<input id="http-port" type="number" min="1" max="65535" value="8080"></label><label>Secure HTTPS port<input id="https-port" type="number" min="1" max="65535" value="8443"></label></div>
+      <p class="small">Changing ports restarts the server and disconnects active calls. Allow KingRT through your firewall on a trusted local network.</p>
+      <div class="actions"><button id="start">Start / apply settings</button><button id="stop">Stop server</button></div>
+    </details>
+    <p id="feedback" role="status"></p>
+    <footer><span>A small server for a room of up to 10 people.</span><button id="quit" class="quiet">Quit KingRT</button></footer>
+  </main>
+</body>
+</html>
