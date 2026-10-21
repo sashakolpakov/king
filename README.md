@@ -17,7 +17,7 @@ chat and media-key exchange travel through assigned browser neighbors. Neither
 Node nor PHP forwards those data-plane messages. There is no SFU, media store,
 server fanout, cloud control fleet or required external messaging service.
 
-**Integration status:** 139 runtime/native-head checks pass. The restored local
+**Integration status:** 140 runtime/native-head checks pass. The restored local
 one- and three-participant acceptance passed, followed by a final native
 eight → nine → ten run with all 90 media directions passing a 15-second quality
 window, then mute, media controls, repair, rejoin and signaling recovery.

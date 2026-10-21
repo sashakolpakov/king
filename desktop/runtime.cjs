@@ -64,7 +64,13 @@ function inspectRuntime(directory, { platform = process.platform, arch = process
   if (!fs.existsSync(file)) throw new Error('The bundled PHP and King runtime is missing. Build and verify it before packaging KingRT.');
   const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
   if (manifest.schema !== 1 || manifest.platform !== platform || manifest.arch !== arch || manifest.php?.version !== lock.sources.php.version || manifest.probe?.phpVersion !== lock.sources.php.version || manifest.king?.sourceCommit !== lock.king.sourceCommit || manifest.probe?.kingLoaded !== true || manifest.probe?.sodiumLoaded !== true || manifest.probe?.phpSapi !== 'cli' || !lock.king.requiredFunctions.every(name => manifest.probe?.functions?.[name] === true)) throw new Error('Bundled PHP/King runtime does not match this release or target.');
-  const patches = JSON.parse(fs.readFileSync(path.join(projectRoot, 'server', 'php', 'native', 'provenance.json'), 'utf8')).patches;
+  // electron-builder moves extraResources out of ASAR. PHP's source and native
+  // provenance therefore share the extracted php-head directory in a release.
+  const sourceProvenance = path.join(projectRoot, 'server', 'php', 'native', 'provenance.json');
+  const extractedProvenance = path.join(directory, '..', 'php-head', 'native', 'provenance.json');
+  const provenance = fs.existsSync(sourceProvenance) ? sourceProvenance : extractedProvenance;
+  if (!fs.existsSync(provenance)) throw new Error('The extracted King native provenance is missing. Reinstall KingRT.');
+  const patches = JSON.parse(fs.readFileSync(provenance, 'utf8')).patches;
   if (JSON.stringify(manifest.king.patches) !== JSON.stringify(patches) || JSON.stringify(manifest.sources) !== JSON.stringify(lock.sources)) throw new Error('Bundled native King patches or pinned dependency provenance is stale. Rebuild and seal the native runtime.');
   if (!manifest.files || typeof manifest.files !== 'object' || Array.isArray(manifest.files)) throw new Error('Bundled PHP runtime has no verified file manifest.');
   const present = filesIn(directory).filter(relative => relative !== 'manifest.json').sort();

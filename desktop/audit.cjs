@@ -15,8 +15,10 @@ function sourceFiles(directory) {
     return entry.isDirectory() ? sourceFiles(name) : [name];
   });
 }
+const phpResourceFiles = sourceFiles('server/php').filter(file => file.endsWith('.php') || file.endsWith('/provenance.json') || file === 'server/php/README.md' || file.startsWith('server/php/native/'));
+const phpResourceSet = new Set(phpResourceFiles);
 const expected = [
-  ...['server', 'src', 'public', 'shared'].flatMap(sourceFiles),
+  ...['server', 'src', 'public', 'shared'].flatMap(sourceFiles).filter(file => !phpResourceSet.has(file)),
   ...['main.cjs', 'preload.cjs', 'dashboard.html', 'dashboard.css', 'dashboard.js', 'runtime.cjs', 'runtime/lock.json'].map(file => `desktop/${file}`),
   ...sourceFiles('desktop/assets'), 'codecs/wlvc.js', 'codecs/wlvc.wasm', 'codecs/wlvc-build.json', 'LICENSE',
 ];
@@ -28,7 +30,7 @@ const source = {
   commit: revision.stdout.trim(),
   dirty: Boolean(status.stdout.trim()),
   status: status.stdout.trim().split('\n').filter(Boolean),
-  files: Object.fromEntries([...expected, 'package.json'].sort().map(file => [file, digest(fs.readFileSync(path.join(root, file)))])),
+  files: Object.fromEntries([...expected, ...phpResourceFiles, 'package.json'].sort().map(file => [file, digest(fs.readFileSync(path.join(root, file)))])),
 };
 const candidates = [
   ['mac-arm64', 'dist/mac-arm64/KingRT.app/Contents/Resources/app.asar'],
@@ -56,7 +58,7 @@ for (const [platform, archive] of candidates) {
   let runtime;
   try {
     const inspected = inspectRuntime(path.join(resources, 'php-runtime'), { platform: runtimePlatform, arch: runtimeArch });
-    const expectedPhp = sourceFiles('server/php').filter(file => file.endsWith('.php') || file.endsWith('/provenance.json') || file === 'server/php/README.md' || file.startsWith('server/php/native/'));
+    const expectedPhp = phpResourceFiles;
     const changedPhp = expectedPhp.filter(file => {
       const extracted = path.join(resources, 'php-head', file.slice('server/php/'.length));
       return !fs.existsSync(extracted) || digest(fs.readFileSync(extracted)) !== digest(fs.readFileSync(path.join(root, file)));

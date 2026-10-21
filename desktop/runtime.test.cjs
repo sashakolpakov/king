@@ -16,6 +16,8 @@ function fixture(t, { arch = 'arm64', minimum = 13 } = {}) {
   fs.mkdirSync(path.join(directory, 'ext'));
   fs.mkdirSync(path.join(directory, 'provenance'));
   fs.mkdirSync(path.join(resources, 'php-head'));
+  fs.mkdirSync(path.join(resources, 'php-head', 'native'));
+  fs.copyFileSync(path.join(__dirname, '..', 'server', 'php', 'native', 'provenance.json'), path.join(resources, 'php-head', 'native', 'provenance.json'));
   fs.writeFileSync(path.join(resources, 'php-head', 'head.php'), '<?php // fixture');
   const bytes = Buffer.alloc(56);
   bytes.writeUInt32LE(0xfeedfacf, 0);
@@ -95,4 +97,19 @@ test('source launches require prepared native King unless streams is explicitly 
   assert.throws(() => resolvePhpRuntime({ packaged: true, resourcesPath: root }), /bundled PHP and King runtime is missing/);
   process.env.KINGRT_SOCKET_RUNTIME = 'automatic';
   assert.throws(() => resolvePhpRuntime({ packaged: false, root }), /must be king or streams/);
+});
+
+test('packaged runtime reads native provenance beside extracted PHP when ASAR contains only the Node adapter', t => {
+  const f = fixture(t);
+  const desktop = path.join(f.resources, 'app.asar', 'desktop');
+  fs.mkdirSync(path.join(desktop, 'runtime'), { recursive: true });
+  fs.copyFileSync(path.join(__dirname, 'runtime.cjs'), path.join(desktop, 'runtime.cjs'));
+  fs.copyFileSync(path.join(__dirname, 'runtime', 'lock.json'), path.join(desktop, 'runtime', 'lock.json'));
+  // A directory named app.asar reproduces the Node module location without
+  // requiring Electron: all PHP resources exist exclusively beside it.
+  const packaged = require(path.join(desktop, 'runtime.cjs'));
+  const result = packaged.inspectRuntime(f.directory, { platform: 'darwin', arch: 'arm64' });
+  assert.equal(result.manifest.probe.kingLoaded, true);
+  fs.rmSync(path.join(f.resources, 'php-head', 'native', 'provenance.json'));
+  assert.throws(() => packaged.inspectRuntime(f.directory, { platform: 'darwin', arch: 'arm64' }), /extracted King native provenance is missing/);
 });

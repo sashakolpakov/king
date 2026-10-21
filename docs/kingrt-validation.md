@@ -6,7 +6,7 @@ No physical camera or microphone was opened.
 
 ## Native runtime and security
 
-The full Node test suite passed **139/139**, with no failures or skips, including
+The full Node test suite passed **140/140**, with no failures or skips, including
 actual native King sockets, original PHP control handlers, original WLVC WASM,
 original audio DSP, IIBIN interoperability, malformed input bounds and packaging
 runtime gates. `test-results/runtime-proof.json` records source hashes.
