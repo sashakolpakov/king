@@ -2,11 +2,17 @@
 
 The release layout includes the browser assets, original WLVC WASM, Electron's Node runtime, a private PHP CLI with sodium, the original native King extension and a host dashboard. PHP scripts and native binaries live outside ASAR so the real PHP process can read and execute them. Packaged startup requires the checksum-sealed native runtime; it cannot fall back to PHP streams or a PHP installation on `PATH`.
 
-The existing Mac ARM64 0.3.0 ZIP from commit `eafbf4a907359339c42dbb3310d9f388575e019b` is superseded. It contains the former adaptive quality policy, which produced severe visual artifacts in the real-call replay. Its earlier native startup, signature and installer-integrity checks do not validate the requested fixed ancient-codec path. Current packaging is on hold until that path and its visual quality are checked, then rebuilt. Status is recorded in `test-results/packaging-proof.json`; historical checks are preserved in `test-results/superseded-adaptive-quality/`.
+Current application sources have no rebuilt, validated installer. Existing ZIPs
+contain superseded implementations and must not be treated as current releases.
+The call uses fixed compiled WLVC and Opus; KWA1 is a separate prototype. See
+[current validation](../docs/kingrt-validation.md) before interpreting old package
+or browser reports.
 
-The replacement source uses fixed compiled WLVC 320×192, quality 60, three DWT levels, native keyframe interval eight and a 12 fps schedule. Automatic quality/bitrate/frame-rate policy is removed; no transport compression was added. Native codec sources and WASM are unchanged. New one/three-participant fidelity checks passed across all six app paths (minimum 33.05 dB PSNR, 11.66 rendered fps and 24.987 real audio blocks/s), including controls and recovery. Those checks preceded the current audio/CPU update. Current source replaces the extra audio DSP/16 kHz PCM path with fixed native browser Opus and reduces redundant processing; 157 offline checks pass, while current browser quality and CPU verification is blocked by the execution environment. No fixed-profile ten-peer result or rebuilt package is claimed.
-
-The previous installers use the superseded browser codec implementation and are archived under `dist/legacy-browser-codecs/`; they do not contain the restored PHP/King stack. Windows remains blocked on an actual native King port and a complete app-local PHP/VC runtime; the upstream extension uses POSIX calls and has no `config.w32`. Linux and Intel Mac native builds require their target runners and have not been built or executed for 0.3.0.
+Release CI offers Unix build targets and verifies the native runtime before
+packaging. Windows host packaging is excluded until a real native King port and
+complete app-local PHP/VC runtime exist; the upstream extension uses POSIX calls
+and has no `config.w32`. Windows browser guests remain a separate acceptance
+case. Other target builds require successful execution on their own runners.
 
 ## Install and host
 
@@ -19,7 +25,7 @@ The previous installers use the superseded browser codec implementation and are 
 
 Choose `arm64` for Apple silicon and ARM computers; choose `x64` (also called `amd64` or `x86_64` in Linux package names) for Intel / AMD computers. Open KingRT and select **Open my call in browser**. Set a room name, then copy an invite for guests on the same network. Keep the host window open; closing it stops the coordinator. Allow the application through the firewall on your trusted private network.
 
-Local calling uses `http://localhost:8080`, which browsers permit for camera access. Guest links use HTTPS on port 8443. Each installation creates its own persistent local certificate; guests must trust its public certificate to use camera and microphone reliably. The dashboard exports a public `.cer` certificate through a save dialog; private keys are excluded. See the repository README for certificate installation steps and connectivity limits.
+Local calling uses `http://localhost:8080`, which browsers permit for camera access. Guest links use HTTPS on port 8443. Each installation creates its own persistent local certificate; guests must trust its public certificate to use camera and microphone reliably. The dashboard exports a public `.cer` certificate through a save dialog; private keys are excluded. See [network setup](../docs/network.md) for certificate installation steps and connectivity limits.
 
 Port conflicts appear in the dashboard. Change the HTTP and HTTPS ports under **Server settings** and select **Start / apply settings**. These settings persist between launches. `KINGRT_PORT` and `KINGRT_HTTPS_PORT` override saved ports when launching from a shell.
 
@@ -53,7 +59,7 @@ Build native installers on the target OS. Unix targets are `--mac --arm64`, `--m
 
 The build wrapper resolves electron-builder's pinned native 7-Zip bundle, accepts either its `7za` or `7zz` executable name, and passes the actual path to the builder. This avoids depending on a system 7-Zip installation.
 
-The **KingRT installers** Actions workflow prepares and builds the native runtime on each Unix target runner before packaging. It runs protocol and native socket tests, launches the packaged host, checks PHP/King health and browser assets, validates the original WASM module, exchanges a local UDP discovery request, checks shutdown, and uploads installers with SHA-256 checksums. Its Windows job deliberately fails until a verified native runtime exists. The workflow has not been run for this implementation. Trigger it manually or push a version tag matching `package.json`; it uploads workflow artifacts and does not publish a GitHub release. Runner labels follow the [GitHub-hosted runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
+The **KingRT installers** Actions workflow prepares and builds the native runtime on each Unix target runner before packaging. It runs protocol and native socket tests, launches the packaged host, checks PHP/King health and browser assets, validates the original WASM module, exchanges a local UDP discovery request, checks shutdown, and uploads installers with SHA-256 checksums. Windows host builds are excluded until a verified native runtime exists. The workflow has not been run for this implementation. Trigger it manually or push a version tag matching `package.json`; it uploads workflow artifacts and does not publish a GitHub release. Runner labels follow the [GitHub-hosted runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
 
 `node desktop/audit.cjs` compares unpacked application sources byte for byte, checks production dependencies, rejects private keys and legacy application directories, validates the sealed PHP/King manifest and extracted PHP head, and writes `test-results/packaging-proof.json`. `node desktop/verify-installers.cjs` compares the ASAR plus every extracted PHP script, native runtime file, license and provenance record inside each installer against that audited application. This detects stale installers after source changes; it cannot prove another operating system can install or run them. Set `KINGRT_DESKTOP_AUDIT=1` when running the smoke test to also exercise invalid settings, both occupied ports, recovery and certificate persistence. The smoke test reports clipboard availability separately, because an unattended session may not have a system clipboard.
 

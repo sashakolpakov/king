@@ -104,9 +104,10 @@ not Wi-Fi measurements. Packet aggregation, envelope overhead and dissemination
 cost need work alongside compression; a 20 ms codec block need not eventually
 require a separate transport packet. Those changes are not implemented here.
 
-The full network-free regression subset passes **157/157**, with no failures or
-skips. This includes actual WASM, native/WASM exact equivalence, hostile entropy
-boundaries, independent frame recovery, encrypted composition and the existing
+At prototype revision `6c17c4c7`, the network-free regression subset passed
+**157/157**, with no failures or skips. This included actual WASM, native/WASM
+exact equivalence, hostile entropy boundaries, independent frame recovery,
+encrypted composition and the existing
 video/runtime checks. Output is `test-results/king-audio-integration-unit.tap`.
 Independent review additionally verifies all 960 synthesis basis vectors,
 precision-14 bounds and 1,500 CRC-recomputed mutations. See
@@ -115,8 +116,8 @@ precision-14 bounds and 1,500 CRC-recomputed mutations. See
 ## What the WLVC audit found
 
 The shipped native Haar transform reconstructs supported aligned inputs
-correctly before quantization. Preserved TypeScript Haar/db4/cdf97 references
-have length, synthesis-phase and filter defects and are not a codec foundation.
+correctly before quantization. Unused TypeScript Haar/db4/cdf97 references had
+length, synthesis-phase and filter defects and have been removed from the tree.
 The video quantizer uses pixel units and its scales are unsuitable for audio.
 The prototype therefore has a separate 1-D transform and audio normalization.
 Original WLVC native files and `wlvc.wasm` remain byte-identical to their recorded

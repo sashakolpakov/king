@@ -214,7 +214,7 @@ async function launch() {
       });
       request.on('error', reject);
     });
-    for (const asset of ['/', '/src/app.js', '/src/mesh.js', '/src/media.js', '/src/packet.js', '/src/codecs/king-audio.js', '/src/codecs/king-video.js', '/src/codecs/wlvc-worker.js', '/src/security/gossip.js', '/src/security/session.js', '/src/security/core.js', '/src/kingrt/iibin.js', '/src/kingrt/gossip.js', '/codecs/wlvc.js', '/src/audio-worklet.js', '/shared/topology.mjs']) {
+    for (const asset of ['/', '/src/app.js', '/src/mesh.js', '/src/media.js', '/src/packet.js', '/src/media-kinds.js', '/src/codecs/opus.js', '/src/codecs/king-audio-codec.js', '/src/codecs/king-video.js', '/src/codecs/wlvc-worker.js', '/src/security/gossip.js', '/src/security/session.js', '/src/security/core.js', '/src/kingrt/iibin.js', '/src/kingrt/gossip.js', '/codecs/wlvc.js', '/src/audio-worklet.js', '/shared/topology.mjs']) {
       const assetResponse = await fetch(new URL(asset, state.localURL));
       if (!assetResponse.ok || !(await assetResponse.text()).length) throw new Error(`Missing packaged browser asset: ${asset}`);
     }

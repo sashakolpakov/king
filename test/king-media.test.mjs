@@ -55,8 +55,8 @@ test('startup handles both initialization promises immediately and closes a late
   const stream = fakeDom(t), audio = deferred(), encoder = deferred(); let closed = 0;
   const runtime = new MediaRuntime({ codecs: { createVideoEncoder: () => encoder.promise } });
   runtime.startAudio = () => audio.promise;
-  const starting = runtime.start(stream); await settle(); audio.reject(new Error('Original DSP unavailable'));
-  await assert.rejects(starting, /Original DSP unavailable/);
+  const starting = runtime.start(stream); await settle(); audio.reject(new Error('Audio encoder unavailable'));
+  await assert.rejects(starting, /Audio encoder unavailable/);
   encoder.resolve({ close() { closed++; } }); await settle();
   assert.equal(closed, 1); assert.equal(runtime.encoder, null); assert.equal(runtime.active, false);
 });

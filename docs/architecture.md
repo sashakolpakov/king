@@ -71,15 +71,17 @@ PHP owns the supervised mesh control plane. Electron is the host dashboard.
 ## Server and trust boundary
 
 The head explicitly rejects binary media, media/chat JSON and media-security key
-messages. It has no media decoder, mixer, cache or forwarding API. Direct peer
-connectivity remains necessary; local STUN performs discovery only, and there is
-no TURN/media-relay fallback.
+messages. It has no media decoder, mixer, cache or forwarding API. Local STUN
+performs discovery only. No external STUN/TURN is enabled by default; explicitly
+configured TURN can relay encrypted peer traffic if direct connectivity fails.
+The head still carries no media. See [network configuration](network.md).
 
 The original pure PHP functions are restored unchanged and hash checked. The
 native King WebSocket extension executes connection admission, send, receive,
 ping/close and registry operations; a minimal PHP HTTP listener handles bootstrap
 and health. Two recorded native patches expose binary/pong metadata and initialize
-receive queue bounds. Original native tests and native-head integration pass.
+receive queue bounds. Original native tests and native-head integration passed
+before this cleanup; current server/browser acceptance remains pending.
 A separately identified PHP-streams WebSocket adapter remains for explicit
 development/tests; it cannot satisfy the release runtime gate.
 Release packaging must bundle PHP, sodium and the actual King extension outside
@@ -89,12 +91,15 @@ The admission head and the code it serves are trusted. Encryption excludes the
 head from media keys in normal operation; no claim of an independently verified
 identity system against a malicious head follows from that design.
 
-Old Opus/VP8 prototype measurements in `docs/media-audit.md` are historical.
-The earlier native ten-peer run measured delivery and recovery under the removed
-adaptive policy. Its counters did not reveal the visual artifacts reproduced
-from a real call. The preceding fixed profile passed one/three-participant image-fidelity,
-controls and recovery checks. Browser verification of the current audio/CPU
-update, ten-peer validation and rebuilt packaging remain pending.
-[current validation](kingrt-validation.md) records the actual scope.
-Real Mac–Windows calling and ten-device Wi-Fi capacity remain unverified
-and held. Linux head builds still require target-native execution evidence.
+`src/media-kinds.js` is the shared wire contract for kind, track, sample rate,
+codec identity and payload bounds. Packet parsing, authenticated inner validation,
+routing and live audio dispatch use it. Existing packet exports remain compatible.
+KWA1 is an experimental transport kind and cannot select a live Opus decoder.
+Unused negotiation/adaptation APIs and the obsolete DSP adapter were removed.
+
+The [current validation scope](kingrt-validation.md) distinguishes native codec
+checks, offline encrypted composition and prior browser observations. Fixed
+WLVC visual checks do not establish current browser audio or ten-device capacity.
+The real Mac–Windows call remains pending; Linux hosting requires target-native
+execution evidence. The [KWA1 prototype](king-audio-prototype.md) remains outside
+the default call path.

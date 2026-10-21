@@ -1,20 +1,16 @@
 import { GOSSIP_IIBIN_CODEC } from './kingrt/gossip.js';
 import { IIBINDecoder, IIBINEncoder } from './kingrt/iibin.js';
+import { KIND, MAX_FRAME_BYTES, mediaKind } from './media-kinds.js';
 
 // Original KingRT IIBIN VIDEO_MESSAGE framing, with bounded binary chunks.
-export const KIND = Object.freeze({ AUDIO: 1, OPUS: 2, KWA1: 3, PRESENCE: 4, WLVC: 6, CONTROL: 7, CHAT: 8 });
+export { KIND, MAX_FRAME_BYTES, isAudioKind } from './media-kinds.js';
 export const MAX_PACKET_BYTES = 12 * 1024;
-export const MAX_FRAME_BYTES = 512 * 1024;
 export const CHUNK_BYTES = 6 * 1024;
 export const MAX_CHUNKS = Math.ceil(MAX_FRAME_BYTES / CHUNK_BYTES);
 export const DEFAULT_TTL = 6;
 // Ten supervised peers can temporarily form a path after link failures.
 export const MAX_TTL = 9;
-export const isAudioKind = kind => kind === KIND.AUDIO || kind === KIND.OPUS || kind === KIND.KWA1;
 export const isPeerId = value => typeof value === 'string' && /^[1-9][0-9]{0,14}$/.test(value) && Number.isSafeInteger(Number(value));
-const kinds = new Set(Object.values(KIND));
-const tracks = { [KIND.AUDIO]: 'audio', [KIND.OPUS]: 'audio', [KIND.KWA1]: 'audio', [KIND.WLVC]: 'video', [KIND.PRESENCE]: 'presence', [KIND.CONTROL]: 'security', [KIND.CHAT]: 'chat' };
-const codecs = { [KIND.AUDIO]: 'king_pcm16', [KIND.OPUS]: 'opus', [KIND.KWA1]: 'king_kwa1', [KIND.WLVC]: 'wlvc_wasm', [KIND.PRESENCE]: 'king_presence', [KIND.CONTROL]: 'king_security', [KIND.CHAT]: 'king_chat' };
 const strictUtf8 = new TextDecoder('utf-8', { fatal: true });
 
 // Guard the unchanged upstream generic decoder before it can recurse or allocate
@@ -125,8 +121,9 @@ export class GossipPacketEncoder {
   clear() { this.previous = null; this.encoder = new IIBINEncoder(); }
 }
 
-export function fragmentMessages({ origin, sequence, kind, payload, timestamp = 0, width = 0, height = 0, sampleRate = isAudioKind(kind) && kind !== KIND.AUDIO ? 48000 : 16000, key = false, ttl = DEFAULT_TTL }) {
-  if (!isPeerId(origin) || !kinds.has(kind)) throw new TypeError('Invalid KingRT media origin or kind');
+export function fragmentMessages({ origin, sequence, kind, payload, timestamp = 0, width = 0, height = 0, sampleRate = mediaKind(kind)?.sampleRate, key = false, ttl = DEFAULT_TTL }) {
+  const profile = mediaKind(kind);
+  if (!isPeerId(origin) || !profile) throw new TypeError('Invalid KingRT media origin or kind');
   const data = payload instanceof Uint8Array ? payload : new Uint8Array(payload);
   if (!data.byteLength || data.byteLength > MAX_FRAME_BYTES) throw new RangeError('Media frame exceeds limits');
   if (!Number.isSafeInteger(sequence) || sequence < 0 || sequence > 0xffffffff || !Number.isFinite(timestamp) || timestamp < 0 || !Number.isInteger(ttl) || ttl < 1 || ttl > MAX_TTL) throw new RangeError('Invalid media sequence or timing');
@@ -134,10 +131,10 @@ export function fragmentMessages({ origin, sequence, kind, payload, timestamp = 
   return Array.from({ length: count }, (_, index) => ({
     // The historical wire type is retained; no SFU or head receives these data.
     type: 'sfu/frame', lane: kind === KIND.CONTROL ? 'ops' : 'data', protocol_version: 2,
-    publisher_id: origin, publisher_user_id: origin, track_id: tracks[kind],
+    publisher_id: origin, publisher_user_id: origin, track_id: profile.track,
     media_generation: 1, frame_sequence: sequence * MAX_CHUNKS + index,
-    frame_id: `${origin}:${tracks[kind]}:1:${sequence * MAX_CHUNKS + index}`,
-    ttl, timestamp, frame_type: key ? 'keyframe' : 'delta', codec_id: codecs[kind],
+    frame_id: `${origin}:${profile.track}:1:${sequence * MAX_CHUNKS + index}`,
+    ttl, timestamp, frame_type: key ? 'keyframe' : 'delta', codec_id: profile.codecId,
     protection_mode: kind === KIND.CONTROL ? 'key_exchange' : 'protected',
     king_media_kind: kind, media_frame_sequence: sequence,
     chunk_index: index, chunk_count: count, total_bytes: data.byteLength,
@@ -150,14 +147,15 @@ export function fragmentFrame(frame) { return fragmentMessages(frame).map(encode
 export function packetFromMessage(message) {
   if (!message || message.type !== 'sfu/frame' || message.protocol_version !== 2 || !isPeerId(message.publisher_id) || message.publisher_user_id !== message.publisher_id) return null;
   const kind = message.king_media_kind, sequence = message.media_frame_sequence;
+  const profile = mediaKind(kind);
   const index = message.chunk_index, count = message.chunk_count, total = message.total_bytes, payload = message.protected_frame_bytes;
-  if (!kinds.has(kind) || message.track_id !== tracks[kind] || message.codec_id !== codecs[kind] || message.media_generation !== 1) return null;
+  if (!profile || message.track_id !== profile.track || message.codec_id !== profile.codecId || message.media_generation !== 1) return null;
   if (!Number.isInteger(sequence) || sequence < 0 || sequence > 0xffffffff || !Number.isInteger(index) || !Number.isInteger(count) || !Number.isInteger(total) || total <= 0 || total > MAX_FRAME_BYTES) return null;
   if (count !== Math.ceil(total / CHUNK_BYTES) || index < 0 || index >= count || message.frame_sequence !== sequence * MAX_CHUNKS + index) return null;
   if (!(payload instanceof Uint8Array) || payload.length !== Math.min(CHUNK_BYTES, total - index * CHUNK_BYTES)) return null;
   if (!Number.isInteger(message.ttl) || message.ttl < 0 || message.ttl > MAX_TTL || !Number.isFinite(message.timestamp) || message.timestamp < 0) return null;
   const width = message.width, height = message.height, sampleRate = message.sample_rate;
-  if (![width, height, sampleRate].every(Number.isInteger) || width < 0 || height < 0 || width > 320 || height > 192 || sampleRate !== (isAudioKind(kind) && kind !== KIND.AUDIO ? 48000 : 16000)) return null;
+  if (![width, height, sampleRate].every(Number.isInteger) || width < 0 || height < 0 || width > 320 || height > 192 || sampleRate !== profile.sampleRate) return null;
   if (kind === KIND.WLVC ? !width || !height : width || height) return null;
   if (!['keyframe', 'delta'].includes(message.frame_type) || message.protection_mode !== (kind === KIND.CONTROL ? 'key_exchange' : 'protected')) return null;
   const origin = message.publisher_id, frameId = `${origin}:${kind}:${sequence}`;

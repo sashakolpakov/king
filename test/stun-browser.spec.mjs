@@ -25,7 +25,7 @@ test('local STUN recovers decoded mesh A/V when two sandboxed Chrome profiles wi
     // This real profile preference enforces the restriction. Chrome release
     // builds can ignore a similarly named command-line flag.
     await writeFile(join(profile, 'Default', 'Preferences'), JSON.stringify({ webrtc: { ip_handling_policy: 'default_public_interface_only' } }));
-    const context = await chromium.launchPersistentContext(profile, { channel: 'chrome', headless: true, chromiumSandbox: true, ignoreHTTPSErrors: true,
+    const context = await chromium.launchPersistentContext(profile, { ...(process.platform === 'darwin' ? { channel: 'chrome' } : {}), headless: true, chromiumSandbox: true, ignoreHTTPSErrors: true,
       args: ['--autoplay-policy=no-user-gesture-required', '--mute-audio'],
     });
     contexts.push(context);

@@ -1,25 +1,24 @@
-import { KIND, isAudioKind } from './packet.js';
-import { createOpusAudioEncoder, OpusAudioDecoder, AudioReorderBuffer } from './codecs/opus.js';
+import { KIND, isAudioKind, mediaKind } from './media-kinds.js';
+import { createOpusAudioEncoder, OpusAudioDecoder, AudioReorderBuffer,
+  OPUS_SAMPLE_RATE, OPUS_FRAME_SAMPLES, OPUS_FRAME_DURATION_US } from './codecs/opus.js';
 import { createKingVideoEncoder, createKingVideoDecoder, parseKingVideoHeader, KING_VIDEO_PROFILE } from './codecs/king-video.js';
 
-const WIDTH = 320;
-const HEIGHT = 192;
+const { width: WIDTH, height: HEIGHT } = KING_VIDEO_PROFILE;
 const FPS = 12;
-const AUDIO_RATE = 48000;
-const AUDIO_SAMPLES = 1920;
+const AUDIO_RATE = OPUS_SAMPLE_RATE;
+const AUDIO_SAMPLES = OPUS_FRAME_SAMPLES;
 const later = (a, b) => a !== b && ((a - b) >>> 0) < 0x80000000;
 export const VIDEO_PROFILE = Object.freeze({ ...KING_VIDEO_PROFILE, fps: FPS });
 
 // One local capture pipeline and a bounded decoder/jitter buffer per remote
 // participant. The transport hands this class complete, encoded frames.
 export class MediaRuntime {
-  constructor({ onEncoded, onFrame, onError, onStats, onDiagnostic, onCapabilities, codecs = {} } = {}) {
+  constructor({ onEncoded, onFrame, onError, onStats, onDiagnostic, codecs = {} } = {}) {
     this.onEncoded = onEncoded || (() => {});
     this.onFrame = onFrame || ((_id, frame) => frame.close());
     this.onError = onError || (() => {});
     this.onStats = onStats || (() => {});
     this.onDiagnostic = onDiagnostic || (() => {});
-    this.onCapabilities = onCapabilities || (() => {});
     this.codecs = { createVideoEncoder: createKingVideoEncoder, createVideoDecoder: createKingVideoDecoder,
       createAudioEncoder: createOpusAudioEncoder, createAudioDecoder: options => new OpusAudioDecoder(options), ...codecs };
     this.active = false;
@@ -27,10 +26,7 @@ export class MediaRuntime {
     this.starting = false;
     this.microphone = true;
     this.camera = true;
-    this.videoCodec = 'wlvc';
     this.capabilities = { wlvc: true, audio: { opus: true, sampleRate: AUDIO_RATE } };
-    this.audioSelection = { codec: 'opus', sampleRate: AUDIO_RATE };
-    this.audioEncodingRevision = 0;
     this.videoReorderWaitMs = 200;
     this.audioLeadSeconds = .025;
     this.networkRttMs = 0;
@@ -41,7 +37,6 @@ export class MediaRuntime {
     this.remotePresence = new Map();
     this.captureRevision = 0;
     this.captureMessages = 0;
-    this.videoCount = 0;
     this.stats = { audioPackets: 0, videoFrames: 0, videoPayloadBytes: 0, videoTransportRejected: 0,
       decodedAudio: 0, playedAudio: 0, completedAudio: 0, concealedAudio: 0, completedConcealedAudio: 0, decodedVideo: 0, audioLevel: 0, audioState: 'closed', videoCodec: 'wlvc', audioCodec: 'opus', audioUnderruns: 0, audioSkipped: 0, videoErrors: 0 };
   }
@@ -52,7 +47,7 @@ export class MediaRuntime {
       captureMode: this.captureNode?.port ? 'worklet' : this.captureNode ? 'script' : null,
       captureMessages: this.captureMessages, lastCaptureMessageAt: this.lastCaptureMessageAt ?? null,
       captureRms: this.captureRms ?? null,
-      microphone: this.microphone, camera: this.camera, codec: this.videoCodec,
+      microphone: this.microphone, camera: this.camera, codec: 'wlvc',
       audioCodec: this.stats.audioCodec, audioEncoder: this.audioEncoder ? { backend: this.audioEncoder.backend, ...this.audioEncoder.stats } : null,
       audioCapabilities: this.capabilities.audio, videoProfile: { ...VIDEO_PROFILE },
       videoTransportRejected: this.stats.videoTransportRejected,
@@ -66,7 +61,7 @@ export class MediaRuntime {
         completed: peer.completed, queuedPackets: peer.packets.size, scheduledAheadMs: Math.max(0, (peer.nextTime - now) * 1000),
         latePackets: peer.latePackets || 0,
         concealed: peer.concealed || 0, completedConcealed: peer.completedConcealed || 0,
-        codec: peer.kind === KIND.OPUS ? 'opus' : 'king_pcm16', decoderErrors: peer.decoderErrors || 0,
+        codec: mediaKind(peer.kind)?.codecId, decoderErrors: peer.decoderErrors || 0,
         decoder: peer.audioDecoder ? { ...peer.audioDecoder.stats } : null,
         playingSources: peer.sources.size, level: peer.level, lastReceivedAt: peer.lastReceivedAt,
         lastScheduledAt: peer.lastScheduledAt ?? null, lastCompletedAt: peer.lastCompletedAt ?? null,
@@ -119,7 +114,6 @@ export class MediaRuntime {
     catch (error) { if (current()) await this.stop(); throw error; }
     if (!current()) return;
     this.starting = false;
-    this.videoCount = 0;
     this.videoTimer = setTimeout(() => this.captureVideo(), 0);
     this.audioTimer = setInterval(() => this.playAudio(), 20);
   }
@@ -268,8 +262,6 @@ export class MediaRuntime {
     this.onDiagnostic('camera', { enabled: this.camera });
   }
 
-  setVideoCodec(codec) { if (codec !== 'wlvc') throw new Error('This call requires the KingRT WLVC codec'); }
-
   requestKeyFrame() { this.forceKeyFrame = true; }
 
   retireVideoPrediction() {
@@ -366,8 +358,10 @@ export class MediaRuntime {
 
   receiveAudio(packet) {
     const opus = packet.kind === KIND.OPUS;
-    if (!this.audioContext || (opus ? packet.payload.length < 1 || packet.payload.length > 4096 || packet.sampleRate !== AUDIO_RATE :
-        packet.kind !== KIND.AUDIO || packet.payload.length !== 1280 || packet.sampleRate !== 16000)) return;
+    if (!opus && packet.kind !== KIND.AUDIO) return;
+    const profile = mediaKind(packet.kind);
+    if (!this.audioContext || !profile?.playable || profile.track !== 'audio' ||
+        packet.payload.length < profile.minPayloadBytes || packet.payload.length > profile.maxPayloadBytes || packet.sampleRate !== profile.sampleRate) return;
     if (packet.timestamp <= (this.remotePresence.get(packet.origin)?.audioCutoff ?? -1)) return;
     const now = performance.now();
     let peer = this.audioPeers.get(packet.origin);
@@ -415,14 +409,14 @@ export class MediaRuntime {
           peer.audioDecoder.decode(encoded);
         },
       });
-      if (!peer.audioReorder.push({ ...packet, timestampUs: packet.timestamp, durationUs: 40000 }, now)) return;
+      if (!peer.audioReorder.push({ ...packet, timestampUs: packet.timestamp, durationUs: OPUS_FRAME_DURATION_US }, now)) return;
     } else {
       // Receive compatibility for an already open older page. New capture
       // always emits Opus; codec failure never selects a PCM fallback.
       const samples = new Float32Array(packet.payload.byteLength / 2);
       const view = new DataView(packet.payload.buffer, packet.payload.byteOffset, packet.payload.byteLength);
       for (let index = 0; index < samples.length; index++) samples[index] = view.getInt16(index * 2, true) / 32768;
-      this.queueDecodedAudio(peer, packet.origin, packet.sequence, samples, 16000);
+      this.queueDecodedAudio(peer, packet.origin, packet.sequence, samples, profile.sampleRate);
     }
     peer.received++; peer.lastReceivedAt = Date.now(); peer.lastReceiveMono = now;
   }
@@ -641,7 +635,6 @@ export class MediaRuntime {
     this.active = false;
     this.startRevision++;
     this.starting = false;
-    this.audioEncodingRevision++;
     this.audioEncoder?.close(); this.audioEncoder = null;
     this.videoEncodingRevision++;
     if (this.visibilityHandler) document.removeEventListener('visibilitychange', this.visibilityHandler);

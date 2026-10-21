@@ -20,14 +20,16 @@
     "start": "node server/cli.mjs",
     "test:live": "node scripts/live-test.mjs",
     "test:local": "node scripts/local-call.mjs",
-    "test": "node --test test/*.test.mjs desktop/runtime.test.cjs",
-    "test:browser": "node --test --test-concurrency=1 test/*.spec.mjs",
+    "test": "node scripts/test.mjs runtime",
+    "test:browser": "node scripts/test.mjs browser",
     "desktop": "electron desktop/main.cjs",
     "dist": "node desktop/build.cjs",
     "build:audio": "node scripts/build-king-audio.mjs",
     "audit:audio": "node scripts/audit-king-audio.mjs",
     "audit:wavelets": "node scripts/audit-wavelets.mjs",
-    "test:audio": "node --test --test-concurrency=2 test/king-audio-codec.test.mjs test/king-audio-fuzz.test.mjs test/king-audio-quality.test.mjs test/king-audio-transport.test.mjs test/wavelet-audit.test.mjs"
+    "test:audio": "node scripts/test.mjs audio",
+    "test:unit": "node scripts/test.mjs unit",
+    "test:network": "node scripts/test.mjs network"
   },
   "dependencies": {
     "selfsigned": "5.5.0",

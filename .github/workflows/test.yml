@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 jobs:
-  runtime:
+  unit:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -15,19 +15,56 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
+      - name: Install native audit compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang
+      - run: npm run test:unit
+
+  native-and-browser:
+    needs: unit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The extension is extracted from the pinned original King commit.
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Install native runtime prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang autoconf automake libtool pkg-config bison re2c perl xz-utils libcurl4-openssl-dev
+      - name: Restore checksum-sealed native runtime
+        id: native-cache
+        uses: actions/cache@v4
+        with:
+          path: .kingrt/runtime/linux-x64/php-runtime
+          key: kingrt-linux-x64-${{ hashFiles('desktop/runtime/**', 'desktop/runtime.cjs', 'server/php/native/**') }}
+      - name: Build pinned PHP, sodium, OpenSSL and King
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        env:
+          KINGRT_BUILD_JOBS: '2'
+        run: |
+          node desktop/runtime/prepare.cjs --extract
+          bash desktop/runtime/build-unix.sh
+          bash desktop/runtime/build-king-unix.sh
+      - name: Verify native runtime and select it for tests
+        run: |
+          node -e "require('./desktop/runtime.cjs').inspectRuntime('.kingrt/runtime/linux-x64/php-runtime', {platform:'linux', arch:'x64'})"
+          echo "KINGRT_PHP_BINARY=$PWD/.kingrt/runtime/linux-x64/php-runtime/bin/php" >> "$GITHUB_ENV"
+          echo "KINGRT_NATIVE_PHP=$PWD/.kingrt/runtime/linux-x64/php-runtime/bin/php" >> "$GITHUB_ENV"
+          echo "KINGRT_NATIVE_EXTENSION=$PWD/.kingrt/runtime/linux-x64/php-runtime/ext/king.so" >> "$GITHUB_ENV"
       - run: npm test
-  browser:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-          cache: npm
-      - run: npm ci
       - run: npx playwright install --with-deps chromium
-      - run: npm run test:browser
+      - name: Allow sandboxed Chromium on this ephemeral runner
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Native PHP, compiled codecs and encrypted browser acceptance
+        run: npm run test:browser
       - name: Keep browser observations
         if: always()
         uses: actions/upload-artifact@v4

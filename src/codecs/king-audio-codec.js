@@ -1,5 +1,5 @@
 // Experimental King-owned KWA1 audio bitstream. This is deliberately separate
-// from the original King DSP adapter and the production Opus capture path.
+// from the preserved original DSP sources and the production Opus capture path.
 export const KING_AUDIO_CODEC_PROFILE = Object.freeze({
   codec: 'kwa1', prototype: true, sampleRate: 48000, channels: 1,
   frameSamples: 960, frameDurationUs: 20000, precisionBits: 9,

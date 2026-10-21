@@ -4,6 +4,7 @@ import { GossipSender } from './gossip-sender.js';
 import { KingGossipController } from './kingrt/runtime.js';
 import { computeTtl } from './kingrt/gossip.js';
 import { createKingGossipSecurity } from './security/gossip.js';
+import { mediaKind } from './media-kinds.js';
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
@@ -191,7 +192,6 @@ export class MeshClient extends EventTarget {
       },
       onError: message => this.emit('error', { message }),
       onStats: () => this.emitStats(),
-      onCapabilities: () => this.publishPresence(),
       onDiagnostic: (event, detail) => this.diagnostic(event, detail, 5000),
     });
     this.setState('connecting', 'Starting camera and microphone');
@@ -615,7 +615,9 @@ export class MeshClient extends EventTarget {
 
   async publish(frame) {
     if (!this.id || !this.gossip || !this.wantConnected || !this.peers.size) return false;
-    const group = isAudioKind(frame.kind) ? 'audio' : frame.kind === KIND.PRESENCE ? 'presence' : frame.kind === KIND.CONTROL ? 'control' : frame.kind === KIND.CHAT ? 'chat' : 'video';
+    const profile = mediaKind(frame.kind);
+    if (!profile) return false;
+    const group = profile.track === 'security' ? 'control' : profile.track;
     const context = this.session, media = this.media;
     const complete = { width: 0, height: 0, sampleRate: 16000, key: false, timestamp: Math.round(performance.now() * 1000), ...frame,
       origin: this.id, sequence: this.sequences[group]++ >>> 0 };

@@ -3,7 +3,8 @@
 `native/` contains the original C++ WLVC wavelet, motion, quantization, entropy,
 audio DSP and segmentation sources from `sashakolpakov/king` revision `1c438d82`.
 Their mathematics are unchanged. WLVC video remains in the calling runtime
-dependency path; the preserved audio DSP has a separate adapter/test suite. `reference/` preserves the original TypeScript transform/Kalman sources.
+dependency path. Inactive TypeScript references and the unused audio DSP adapter
+have been removed; their source remains in Git history.
 
 Video uses the actual native `Encoder` / `Decoder` through WebAssembly, not
 browser VP8 or JPEG. `src/codecs/king-video.js` validates the real WLVC v2 header
@@ -55,5 +56,7 @@ The separate [King Wavelet Audio prototype](audio/native/README.md) now has its 
 C encoder/decoder, KWA1 bitstream and standalone WASM. It uses CDF 5/3 lifting
 with audio-specific normalization rather than copying the video quantizer. It
 remains outside the default call path; [measured bitrate and fidelity](../docs/king-audio-prototype.md)
-record its present limits. The [WLVC audit](../docs/wlvc-wavelet-audit.md) documents
-verified native Haar arithmetic and broken inactive TypeScript references.
+record its present limits. The [WLVC audit](../docs/wlvc-wavelet-audit.md) verifies
+native Haar arithmetic and records why the inactive TypeScript references were
+removed. It checks every preserved native source and both shipped outputs
+against the build manifest, including the original upstream WASM hash.

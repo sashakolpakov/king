@@ -1,10 +1,10 @@
 # WLVC wavelet audit and audio reuse
 
 The shipped WLVC transform is a useful, small native Haar lifting implementation.
-It is invertible at the supported aligned dimensions. The preserved TypeScript
-wavelet reference has independent reconstruction defects and must not serve as
-the starting point for audio. Neither transform is itself a complete audio
-codec.
+It is invertible at the supported aligned dimensions. The inactive TypeScript
+wavelet references had independent reconstruction defects and have been removed.
+Neither transform is itself a complete audio codec; KWA1 has its own audio
+transform and bitstream.
 
 Reproduce the generated-signal audit without opening a browser or using a camera
 or microphone:
@@ -16,7 +16,10 @@ node --test test/wavelet-audit.test.mjs
 
 The native check compiles the original C++ files using `CXX`, or `clang++` by
 default. Its temporary executable is removed after each run. The report is
-`test-results/wavelet-audit.json`. No native source or shipped WASM is modified.
+`test-results/wavelet-audit.json` (schema 2). It checks every preserved native
+source and both shipped outputs against `codecs/wlvc-build.json`, and the shipped
+WASM against its original upstream hash. No native source or shipped WASM is
+modified.
 
 ## Native transform
 
@@ -63,9 +66,11 @@ particular 1-D values is not a universal promise of exact Float32 inversion.
 The native multilevel inverse rebuilds rectangle sizes by left-shifting
 `w >> levels` and `h >> levels`. Dimensions must therefore be divisible by
 `2^levels`; a 34×34/three-level negative control had maximum error 806.08. The
-production wrapper already requires alignment for both luma and half-size
-chroma and rejects this case. It also limits height to 480, below the native
-column scratch buffer's 1,081-row bound. The forward column scratch is static
+codec wrapper already requires alignment for both luma and half-size
+chroma and rejects this case. It permits dimensions up to 640×480 within a
+61,440-pixel frame budget; the call transport separately caps frames at 320×192.
+The 480-row codec bound stays below the native column scratch buffer's 1,081-row
+bound. The forward column scratch is static
 and assumes single-threaded execution; it must not be shared concurrently in a
 future threaded native implementation.
 
@@ -83,10 +88,15 @@ near ±1 would erase quiet signals and much detail. Quality 100 produces a zero
 step; the production wrapper already rejects it. There is no implicit lossless
 mode at that setting.
 
-## Preserved TypeScript reference
+## Removed TypeScript references
 
-These defects are in the original reference and do not describe the active
-native video path:
+The unused `codecs/reference/` directory has been deleted. Only the audit
+imported `dwt.ts`; no current runtime imported any of the four references.
+`transform.ts` was a pass-through with imports of missing modules. Retaining
+those files as codec candidates made the repository misleading.
+
+The prior audit at Git revision `6c17c4c7` found these defects in `dwt.ts`.
+They do not describe the active native video path:
 
 - `transform1D` returns an input-sized approximation instead of the decimated
   approximation. For 64 input samples and three levels it returns 64
@@ -103,18 +113,24 @@ native video path:
 - `transform2D` runs one transform over a flattened image. It does not perform
   the row/column decomposition used by the native codec.
 
-The audited native DWT, native quantizer and TypeScript reference were also
-compared directly with their Git objects at upstream revision `1c438d82` and
-matched byte for byte. The report checks preserved native hashes against
-`codecs/wlvc-build.json` and the shipped WASM against its original upstream
-hash.
+The original TypeScript implementation is recoverable without retaining broken
+executable code in the current tree:
+
+```sh
+scripts/git show 1c438d82:demo/video-chat/frontend-vue/src/lib/wavelet/dwt.ts
+```
+
+The old audit and removed files are also available at revision `6c17c4c7`.
+The current test suite verifies the native implementation instead of treating
+known reference failures as passing codec tests.
 
 ## Audio direction
 
-The native 1-D lifting primitive is a reasonable low-compute candidate for a
-King audio prototype. Use a separate audio format with explicit transform
-normalization, block length, subband scales, quantization and bounded parsing.
-Keep independently decodable packet boundaries and define loss concealment.
+The native 1-D lifting primitive supplied a useful arithmetic comparison for the
+[King audio prototype](king-audio-prototype.md). KWA1 instead uses CDF 5/3 lifting
+with explicit audio normalization, block length, subband scales, quantization,
+bounded parsing and independently decodable packets. Its transform and native
+tests are separate from WLVC.
 
 Haar's short support limits the time span over which a coefficient error can
 spread, but its broad two-tap filters give weak frequency separation. Exact
@@ -124,6 +140,6 @@ changes. A longer lifting filter or a lapped transform is another candidate,
 with added arithmetic, boundary handling and delay. Compare actual output on
 quiet speech, sibilants, music and transients before selecting a default.
 
-These checks establish arithmetic and known reference defects. They do not
+These checks establish native arithmetic and source provenance. They do not
 establish subjective audio quality, useful compression at a target bitrate,
 packet-loss quality, live CPU use or ten-participant capacity.
