@@ -5,8 +5,9 @@ internals from `sashakolpakov/king` revision `1c438d82`:
 
 - C++ WLVC wavelet video compiled to WebAssembly, including its original motion,
   quantization and entropy implementations.
-- Original C++ audio noise gate, compressor and limiter. This component processes
-  PCM; it does not implement a compressed audio bitstream codec.
+- Native browser Opus audio, the engine used by the original working call path,
+  carried as raw packets through encrypted gossip. The original C++ audio DSP
+  remains preserved in the repo; its hard gate is bypassed in calls.
 - Original `GossipController`, routing and IIBIN encoder/decoder.
 - Original AES-256-GCM / X25519 / HKDF media-security sessions and KPMF envelopes.
 - Original PHP presence, signaling and gossip-topology functions and call-access
@@ -17,17 +18,20 @@ chat and media-key exchange travel through assigned browser neighbors. Neither
 Node nor PHP forwards those data-plane messages. There is no SFU, media store,
 server fanout, cloud control fleet or required external messaging service.
 
-**Integration status:** 140 runtime/native-head checks pass. Fixed-codec
-one/three-participant validation passed, including generated Sputnik image
-comparisons across all six remote paths (minimum 33.05 dB PSNR), media controls
-and recovery. The restarted live three-participant call was also reported clear.
-An earlier ten-peer run passed delivery and recovery counters under the removed
-adaptive policy, but a real-call replay exposed severe visual artifacts. That
-run does not establish fixed-profile ten-peer readiness. The existing Mac ZIP is
-superseded and awaits a rebuild after validation. See
+**Current audio/CPU update:** 134 offline runtime checks pass. The call path now
+uses fixed 48 kHz mono Opus, preserving Float32 capture without the extra hard
+gate, 16 kHz resampling or output compressor. Repeated video validation,
+serialization allocations, canvas resets and monitoring work have been reduced;
+two Sputniks can share one browser parent. Browser audio quality, current
+whole-call CPU and restart remain pending: this execution environment rejects
+local listeners and disables escalation.
+
+The preceding fixed-WLVC one/three-participant check passed all six image paths
+(minimum 33.05 dB PSNR), controls and recovery; the user reported clear pictures.
+That run predates the current audio/CPU changes. Earlier ten-peer delivery
+counters used a removed quality policy and do not establish current ten-peer
+readiness. The existing Mac ZIP is superseded. See
 [validation scope and limits](docs/kingrt-validation.md).
-Earlier Opus/VP8 results and installers in `dist/legacy-browser-codecs/` are
-historical.
 
 ## Run from source
 
@@ -80,18 +84,24 @@ The compiled WLVC profile is fixed at 320×192, quality 60, three DWT levels and
 an eight-frame native keyframe interval, scheduled at 12 fps. Explicit recovery
 requests can force a keyframe. There is no automatic quality, bitrate, spatial
 or frame-rate policy, added transport compression, or VP8/JPEG substitution.
-The original native codec math and WASM are unchanged. Audio passes through the original King DSP
-then uses explicit 16 kHz mono PCM16. Its bandwidth is higher than the superseded
-Opus prototype and must be measured with the new encrypted gossip framing.
-The normal degree-three ten-peer flood sends 21 copies per origin across the
-graph. With an example 2,770-byte protected/IIBIN audio packet at 25 packets/s,
-that averages 11.634 Mbps of audio upload per client, before video and network
-headers. The head carries none of it. This is calculated application traffic,
-not a measured ten-device Wi-Fi result.
+The original native video codec math and WASM are unchanged. Audio uses the
+browser's Opus engine through a low-latency WebCodecs adapter: 48 kHz mono,
+32 kbit/s, 40 ms packets. This is the original audio codec engine with a new
+adapter to encrypted gossip, not a King-owned compressed audio bitstream.
+Capture has no PCM fallback or codec adaptation. Already loaded older clients
+can still be received as legacy PCM; refresh all test peers for the new path.
+
+Original IIBIN and encrypted-envelope overhead is substantial. A representative
+160-byte Opus packet becomes 1,550 application bytes in the ten-member offline
+wire calculation. At 25 packets/s and 21 normal flood transmissions per origin,
+that averages 6.51 Mbps audio upload per client before video and network headers.
+This is a calculation, not a ten-device capacity result. The head carries none
+of the media. See `test-results/audio-wire-cost.json`.
 
 ```sh
 npm test
-node --test test/kingrt-browser.spec.mjs
+node --test test/king-opus.spec.mjs
+KINGRT_BROWSER_MAX_PEERS=3 KINGRT_BROWSER_FIDELITY=1 node --test test/kingrt-browser.spec.mjs
 ```
 
 Browser tests use generated media and isolated sandboxed browsers, never a user's

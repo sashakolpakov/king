@@ -219,7 +219,7 @@ async function launch() {
       if (!assetResponse.ok || !(await assetResponse.text()).length) throw new Error(`Missing packaged browser asset: ${asset}`);
     }
     const config = await (await fetch(new URL('/api/config', state.localURL))).json();
-    if (config.protocol !== 'kingrt-php-iibin' || config.codecs?.video !== 'wlvc_wasm' || config.codecs?.audio !== 'king_pcm16' || config.protectedMediaRequired !== true) throw new Error('Packaged host does not advertise the original King codec/protocol stack.');
+    if (config.protocol !== 'kingrt-php-iibin' || config.codecs?.video !== 'wlvc_wasm' || config.codecs?.audio !== 'opus' || config.protectedMediaRequired !== true) throw new Error('Packaged host does not advertise the original King codec/protocol stack.');
     const wasmResponse = await fetch(new URL('/codecs/wlvc.wasm', state.localURL));
     if (!wasmResponse.ok || wasmResponse.headers.get('content-type') !== 'application/wasm' || !WebAssembly.validate(await wasmResponse.arrayBuffer())) throw new Error('Packaged original King WASM module is missing or invalid.');
     const discoveryPort = host.stunAddress()?.port;

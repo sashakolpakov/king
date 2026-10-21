@@ -52,6 +52,22 @@ test('original sessions converge over directed gossip and return only authentica
   } finally { net.close(); }
 });
 
+test('raw Opus uses original encrypted sessions with authenticated kind and 48 kHz metadata', async () => {
+  const net = await network();
+  try {
+    const alice = net.nodes.get(1), bob = net.nodes.get(2);
+    const input = frame(1, 10, { kind: KIND.OPUS, sampleRate: 48000, payload: new Uint8Array(160).fill(37) });
+    const envelope = await alice.protect(input);
+    assert.equal(String.fromCharCode(...envelope.subarray(0, 4)), 'KPMF');
+    assert.deepEqual(await bob.decrypt({ ...input, payload: envelope }), input);
+    for (const overrides of [{ sampleRate: 16000 }, { payload: new Uint8Array(4097) }, { payload: new Uint8Array(0) }])
+      await assert.rejects(alice.protect({ ...input, ...overrides }));
+    const changed = { ...input, sequence: 11, timestamp: input.timestamp + 40000 };
+    const ciphertext = await alice.protect(changed);
+    await assert.rejects(bob.decrypt({ ...changed, kind: KIND.AUDIO, payload: ciphertext }), /authenticated_metadata_mismatch/);
+  } finally { net.close(); }
+});
+
 test('gossip uses binary-only results without scratch-buffer aliasing across queued frame sizes', async () => {
   const net = await network();
   try {

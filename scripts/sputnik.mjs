@@ -2,30 +2,48 @@ import { chromium } from '@playwright/test';
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { createWriteStream } from 'node:fs';
 import { resolve, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const root = resolve(import.meta.dirname, '..');
-const session = JSON.parse(await readFile(join(root, '.kingrt/live-session.json'), 'utf8'));
-const url = process.env.KINGRT_SPUTNIK_URL || session.local;
-const name = process.env.KINGRT_SPUTNIK_NAME || 'Sputnik';
-const directory = session.directory;
-await mkdir(directory, { recursive: true });
-const controlPath = join(directory, `${name.toLowerCase().replace(/[^a-z0-9_-]/g, '-')}-control.jsonl`);
-await writeFile(controlPath, '', { mode: 0o600 });
-const log = createWriteStream(join(directory, 'sputnik.jsonl'), { flags: 'a', mode: 0o600 });
-log.on('error', error => console.error('Sputnik logging:', error.message));
-const record = value => { if (!log.writableEnded && !log.destroyed) log.write(JSON.stringify({ time: new Date().toISOString(), ...value }) + '\n'); };
-let browser, timer, controlTimer, stopping = false;
-try {
-  browser = await chromium.launch({ channel: 'chrome', headless: true, chromiumSandbox: true,
-    args: ['--autoplay-policy=no-user-gesture-required', '--mute-audio'],
-  });
-  const page = await browser.newPage();
-  page.on('pageerror', error => { record({ event: 'page-error', message: error.message }); console.log('SPUTNIK_ERROR', error.message); });
-  await page.exposeFunction('sputnikEvent', event => {
-    record({ event: 'diagnostic', detail: event });
-    if (['channel-open', 'channel-error', 'rtc-error', 'offer-stalled', 'capture-stalled'].includes(event.event)) console.log('SPUTNIK_EVENT', JSON.stringify(event));
-  });
-  await page.goto(url);
+export function sputnikNames(env = process.env) {
+  const names = env.KINGRT_SPUTNIK_NAMES === undefined
+    ? [env.KINGRT_SPUTNIK_NAME || 'Sputnik']
+    : env.KINGRT_SPUTNIK_NAMES.split(',').map(name => name.trim());
+  const slugs = names.map(name => name.toLowerCase().replace(/[^a-z0-9_-]/g, '-'));
+  if (names.length < 1 || names.length > 2 || names.some(name => !name || name.length > 40) || new Set(slugs).size !== names.length) {
+    throw new Error('Specify one or two distinct Sputnik names, at most 40 characters each.');
+  }
+  return names;
+}
+
+export function singleFlight(task) {
+  let running = false;
+  return async (...args) => {
+    if (running) return;
+    running = true;
+    try { return await task(...args); }
+    finally { running = false; }
+  };
+}
+
+// Each synthetic participant owns one isolated context/page in the same browser.
+export async function createSputnikContexts(browser, names, initialize) {
+  const peers = [];
+  try {
+    for (const name of names) {
+      const context = await browser.newContext();
+      const peer = { name, context, page: null };
+      peers.push(peer);
+      peer.page = await context.newPage();
+      await initialize(peer);
+    }
+    return peers;
+  } catch (error) {
+    await Promise.allSettled(peers.map(peer => peer.context.close()));
+    throw error;
+  }
+}
+
+async function startSyntheticPeer(page, name, tone) {
   await page.evaluate(async ({ name, tone }) => {
     const { MeshClient } = await import('/src/mesh.js');
     const canvas = document.createElement('canvas'); canvas.width = 640; canvas.height = 360;
@@ -84,53 +102,94 @@ try {
       clearInterval(animation); clearInterval(beep); await mesh.leave(); stream.getTracks().forEach(track => track.stop()); oscillator.stop(); await audio.close();
     } };
     await mesh.join({ url: location.href, room: new URL(location.href).searchParams.get('room'), name, stream });
-  }, { name, tone: process.env.KINGRT_SPUTNIK_TONE === '1' });
-  console.log('SPUTNIK_READY', JSON.stringify({ url, name, controlPath }));
-  let controlsRead = 0;
-  controlTimer = setInterval(async () => {
-    try {
-      const data = await readFile(controlPath, 'utf8');
-      const lines = data.slice(controlsRead).split('\n');
-      for (const line of lines.slice(0, -1)) {
-        controlsRead += line.length + 1; if (!line) continue;
-        const command = JSON.parse(line);
-        if (command.action === 'stop') await stop();
-        else if (command.action === 'tone') await page.evaluate(enabled => window.__sputnik.setTone(enabled), command.enabled === true);
-        else if (command.action === 'echo') await page.evaluate(enabled => window.__sputnik.setEcho(enabled), command.enabled === true);
-        else if (command.action === 'repair') await page.evaluate(() => window.__sputnik.mesh.repair());
-        else if (command.action === 'break-link') await page.evaluate(() => {
-          const record = [...window.__sputnik.mesh.links.values()][0]; record?.channel?.close(); record?.pc.close();
-        });
-        record({ event: 'control', action: command.action, enabled: command.enabled });
-      }
-    } catch (error) { if (!stopping) console.log('SPUTNIK_CONTROL', error.message); }
-  }, 1000);
-  timer = setInterval(async () => {
-    try {
-      const snapshot = await page.evaluate(async () => {
-        const mesh = window.__sputnik.mesh;
-        const snapshot = mesh.diagnostics();
-        const summary = description => description ? {
-          type: description.type, candidates: (description.sdp.match(/^a=candidate:/gm) || []).length,
-          media: description.sdp.split(/\r?\n/).filter(line => line.startsWith('m=')).map(line => ({ kind: line.split(' ')[0].slice(2), rejected: line.split(' ')[1] === '0', protocol: line.split(' ')[2] })),
-          sctp: /^a=sctp-port:/m.test(description.sdp), trickle: /^a=ice-options:.*trickle/m.test(description.sdp),
-        } : null;
-        snapshot.transport = await Promise.all([...mesh.links].map(async ([peer, link]) => {
-          const stats = await link.pc.getStats();
-          const counts = {};
-          for (const item of stats.values()) counts[item.type] = (counts[item.type] || 0) + 1;
-          return { peer, local: summary(link.pc.localDescription), remote: summary(link.pc.remoteDescription), counts };
-        }));
-        snapshot.network = await mesh.getTransportStats?.();
-        return snapshot;
-      });
-      record({ event: 'snapshot', snapshot }); console.log('SPUTNIK_METRICS', JSON.stringify({ name, id: snapshot.id, stats: snapshot.stats, links: snapshot.links.map(link => ({ peerId: link.peerId, connectionState: link.connectionState, channelState: link.channelState })), network: snapshot.network }));
-    } catch (error) { if (!stopping) console.log('SPUTNIK_MONITOR', error.message); }
-  }, 5000);
-} catch (error) { console.error(error); await stop(); process.exitCode = 1; }
-
-async function stop() {
-  if (stopping) return; stopping = true; clearInterval(timer); clearInterval(controlTimer);
-  await browser?.close(); record({ event: 'stopped' }); log.end();
+  }, { name, tone });
 }
-process.once('SIGINT', stop); process.once('SIGTERM', stop);
+
+async function main() {
+  const names = sputnikNames();
+  const root = resolve(import.meta.dirname, '..');
+  const session = JSON.parse(await readFile(join(root, '.kingrt/live-session.json'), 'utf8'));
+  const url = process.env.KINGRT_SPUTNIK_URL || session.local;
+  const directory = session.directory;
+  await mkdir(directory, { recursive: true });
+  const log = createWriteStream(join(directory, 'sputnik.jsonl'), { flags: 'a', mode: 0o600 });
+  log.on('error', error => console.error('Sputnik logging:', error.message));
+  const record = value => { if (!log.writableEnded && !log.destroyed) log.write(JSON.stringify({ time: new Date().toISOString(), ...value }) + '\n'); };
+  let browser, peers = [], timer, controlTimer, stopping = false;
+  async function stop() {
+    if (stopping) return;
+    stopping = true; clearInterval(timer); clearInterval(controlTimer);
+    await browser?.close(); record({ event: 'stopped' }); log.end();
+  }
+  process.once('SIGINT', stop); process.once('SIGTERM', stop);
+  try {
+    browser = await chromium.launch({ channel: 'chrome', headless: true, chromiumSandbox: true,
+      args: ['--autoplay-policy=no-user-gesture-required', '--mute-audio'],
+    });
+    browser.on('disconnected', () => {
+      if (!stopping) { record({ event: 'browser-disconnected' }); void stop(); }
+    });
+    peers = await createSputnikContexts(browser, names, async peer => {
+      const { name, page } = peer;
+      peer.controlPath = join(directory, `${name.toLowerCase().replace(/[^a-z0-9_-]/g, '-')}-control.jsonl`);
+      peer.controlsRead = 0;
+      await writeFile(peer.controlPath, '', { mode: 0o600 });
+      page.on('pageerror', error => { record({ event: 'page-error', name, message: error.message }); console.log('SPUTNIK_ERROR', name, error.message); });
+      await page.exposeFunction('sputnikEvent', event => {
+        record({ event: 'diagnostic', name, detail: event });
+        if (['channel-open', 'channel-error', 'rtc-error', 'offer-stalled', 'capture-stalled'].includes(event.event)) console.log('SPUTNIK_EVENT', JSON.stringify({ name, ...event }));
+      });
+      await page.goto(url);
+      await startSyntheticPeer(page, name, process.env.KINGRT_SPUTNIK_TONE === '1');
+      console.log('SPUTNIK_READY', JSON.stringify({ url, name, controlPath: peer.controlPath }));
+    });
+    const readControls = singleFlight(async () => {
+      for (const peer of peers) {
+        if (stopping) break;
+        try {
+          const data = await readFile(peer.controlPath, 'utf8');
+          const lines = data.slice(peer.controlsRead).split('\n');
+          for (const line of lines.slice(0, -1)) {
+            peer.controlsRead += line.length + 1; if (!line) continue;
+            const command = JSON.parse(line), { page, name } = peer;
+            if (command.action === 'stop') {
+              // A single-peer launch retains the original process-stop contract.
+              if (peers.length === 1) { await stop(); return; }
+              if (!page.isClosed()) await page.evaluate(() => window.__sputnik?.stop());
+              await peer.context.close();
+              record({ event: 'stopped-peer', name });
+              if (peers.every(value => value.page.isClosed())) { await stop(); return; }
+            } else if (command.action === 'stop-all') { await stop(); return; }
+            else if (!page.isClosed()) {
+              if (command.action === 'tone') await page.evaluate(enabled => window.__sputnik.setTone(enabled), command.enabled === true);
+              else if (command.action === 'echo') await page.evaluate(enabled => window.__sputnik.setEcho(enabled), command.enabled === true);
+              else if (command.action === 'repair') await page.evaluate(() => window.__sputnik.mesh.repair());
+              else if (command.action === 'break-link') await page.evaluate(() => {
+                const record = [...window.__sputnik.mesh.links.values()][0]; record?.channel?.close(); record?.pc.close();
+              });
+            }
+            record({ event: 'control', name, action: command.action, enabled: command.enabled });
+          }
+        } catch (error) { if (!stopping && !peer.page.isClosed()) console.log('SPUTNIK_CONTROL', peer.name, error.message); }
+      }
+    });
+    controlTimer = setInterval(readControls, 1000);
+    const monitor = singleFlight(async () => {
+      for (const { name, page } of peers) {
+        if (stopping || page.isClosed()) continue;
+        try {
+          // Normal diagnostics already summarize SDP and the media runtime.
+          // MeshClient samples native RTC statistics once per second itself.
+          const snapshot = await page.evaluate(() => window.__sputnik.mesh.diagnostics());
+          if (stopping || page.isClosed()) continue;
+          record({ event: 'snapshot', name, snapshot });
+          console.log('SPUTNIK_METRICS', JSON.stringify({ name, id: snapshot.id, stats: snapshot.stats,
+            links: snapshot.links.map(link => ({ peerId: link.peerId, connectionState: link.connectionState, channelState: link.channelState })) }));
+        } catch (error) { if (!stopping && !page.isClosed()) console.log('SPUTNIK_MONITOR', name, error.message); }
+      }
+    });
+    timer = setInterval(monitor, 5000);
+  } catch (error) { console.error(error); await stop(); process.exitCode = 1; }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();

@@ -20,7 +20,9 @@ function geometry(width, height, levels) {
   }
 }
 
-export function parseKingVideoFrame(payload) {
+// Cheap metadata preflight for the page side of a worker call. The actual
+// native boundary still validates every RLE run with parseKingVideoFrame().
+export function parseKingVideoHeader(payload) {
   const bytes = bytesOf(payload);
   if (bytes.byteLength < WLVC_HEADER_BYTES || bytes.byteLength > WLVC_MAX_FRAME_BYTES) throw new RangeError('Invalid WLVC frame length');
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -40,6 +42,13 @@ export function parseKingVideoFrame(payload) {
   if (key ? flags !== 0 && flags !== 1 : flags !== 5) throw new Error('Invalid WLVC temporal flags');
   const lengths = [view.getUint32(12, false), view.getUint32(16, false), view.getUint32(20, false)];
   if (WLVC_HEADER_BYTES + lengths.reduce((sum, value) => sum + value, 0) !== bytes.length) throw new Error('WLVC payload length mismatch');
+  return { version: 2, width, height, quality, levels, key, flags, uvWidth, uvHeight, lengths, byteLength: bytes.length };
+}
+
+export function parseKingVideoFrame(payload) {
+  const bytes = bytesOf(payload), header = parseKingVideoHeader(bytes);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const { width, height, uvWidth, uvHeight, lengths } = header;
   let offset = WLVC_HEADER_BYTES;
   const counts = [width * height, uvWidth * uvHeight, uvWidth * uvHeight];
   for (let plane = 0; plane < 3; plane++) {
@@ -57,7 +66,7 @@ export function parseKingVideoFrame(payload) {
     if (total !== count) throw new Error('Incomplete WLVC RLE plane');
     offset += length;
   }
-  return { version: 2, width, height, quality, levels, key, flags, uvWidth, uvHeight, lengths, byteLength: bytes.length };
+  return header;
 }
 
 function configOf(options) {
@@ -121,7 +130,7 @@ async function backend(kind, config, options) {
     const id = ++codecId; connection.references++;
     try { await connection.request('create', id, { kind, config }); }
     catch (error) { connection.release(id); throw error; }
-    return { name: 'king-wlvc-wasm-worker',
+    return { name: 'king-wlvc-wasm-worker', validatesFrames: true,
       encode: (rgba, timestamp, key) => { const buffer = rgba.slice().buffer; return connection.request('encode', id, { buffer, timestamp, key }, [buffer]); },
       decode: (payload, timestamp) => { const buffer = payload.slice().buffer; return connection.request('decode', id, { buffer, timestamp }, [buffer]); },
       reset: () => connection.request('reset', id), close: () => connection.release(id) };
@@ -171,7 +180,7 @@ class KingVideoCodec {
       const bytes = bytesOf(rgba); timestampOf(timestamp);
       if (bytes.length !== this.config.width * this.config.height * 4) throw new RangeError('Invalid WLVC RGBA frame length');
       const result = await this.implementation.encode(bytes, timestamp, Boolean(key));
-      const header = parseKingVideoFrame(result.payload);
+      const header = this.implementation.validatesFrames ? parseKingVideoHeader(result.payload) : parseKingVideoFrame(result.payload);
       return { payload: bytesOf(result.payload), width: header.width, height: header.height, key: header.key, timestamp };
     });
   }
@@ -179,7 +188,7 @@ class KingVideoCodec {
     return this.run(async () => {
       const revision = this.revision, keyRevision = this.keyRevision;
       try {
-        const bytes = bytesOf(payload), header = parseKingVideoFrame(bytes); timestampOf(timestamp);
+        const bytes = bytesOf(payload), header = this.implementation.validatesFrames ? parseKingVideoHeader(bytes) : parseKingVideoFrame(bytes); timestampOf(timestamp);
         if (header.width !== this.config.width || header.height !== this.config.height || header.levels !== this.config.levels) throw new Error('WLVC frame does not match its decoder allocation');
         if (this.waitingKey && !header.key) throw new Error('A KingRT WLVC keyframe is required');
         const result = await this.implementation.decode(bytes, timestamp);

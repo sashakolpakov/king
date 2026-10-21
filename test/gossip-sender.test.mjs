@@ -60,6 +60,18 @@ test('control and audio precede queued video, with separate finite admission and
   f.sender.close(); assert.equal(f.sender.queuedBytes, 0); assert.equal(f.sender.diagnostics().reservedBytes, 0);
 });
 
+test('Opus uses the same prioritized bounded audio lane and short expiration as legacy PCM', () => {
+  const f = fixture(); f.channel.bufferedAmount = 300 * 1024;
+  f.enqueue({ payload: new Uint8Array(200000) });
+  f.enqueue({ kind: KIND.OPUS, width: 0, height: 0, sampleRate: 48000, key: false, payload: new Uint8Array(200) });
+  f.drain(); assert.equal(f.sent[0].kind, KIND.OPUS);
+  f.channel.bufferedAmount = 300 * 1024;
+  f.enqueue({ kind: KIND.OPUS, sequence: 1, width: 0, height: 0, sampleRate: 48000, key: false, payload: new Uint8Array(200) });
+  assert.ok(f.sender.reserved.audio > 0); f.advance(251);
+  assert.equal(f.sender.reserved.audio, 0); assert.ok(f.drops.some(drop => drop.kind === KIND.OPUS && drop.reason === 'queue-expired'));
+  f.sender.close();
+});
+
 test('forwarding can pace a subset of fragments without waiting for those excluded by original previous-hop routing', () => {
   const f = fixture();
   const messages = fragmentMessages({ origin: '1', sequence: 0, kind: KIND.WLVC, payload: new Uint8Array(60000), width: 320, height: 192, key: true });

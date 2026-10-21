@@ -4,9 +4,10 @@ import { IIBINDecoder, IIBINEncoder, MessageType } from '../kingrt/iibin.js';
 import { KIND, MAX_FRAME_BYTES } from '../packet.js';
 import { createMediaSecuritySession, decodeProtectedFrameEnvelope } from './session.js';
 
-const tracks = new Map([[KIND.AUDIO, 'audio'], [KIND.WLVC, 'video'], [KIND.PRESENCE, 'presence'], [KIND.CHAT, 'chat']]);
+const tracks = new Map([[KIND.AUDIO, 'audio'], [KIND.OPUS, 'audio'], [KIND.WLVC, 'video'], [KIND.PRESENCE, 'presence'], [KIND.CHAT, 'chat']]);
 const messageTypes = { audio: MessageType.VOICE_MESSAGE, video: MessageType.VIDEO_MESSAGE, presence: MessageType.USER_PRESENCE, chat: MessageType.TEXT_MESSAGE };
 const innerFields = new Set(['origin', 'kind', 'sequence', 'timestamp', 'width', 'height', 'sampleRate', 'key', 'payload']);
+const codecForKind = kind => kind === KIND.WLVC ? 'wlvc_wasm' : 'wlvc_unknown';
 const retryDelays = [1000, 3000, 6000];
 const MAX_QUEUED_BYTES = 4 * 1024 * 1024;
 const MAX_REORDER = 12;
@@ -44,11 +45,11 @@ function validateInner(value, ownId) {
   if (typeof value.origin !== 'string' || numericId(value.origin) !== ownId) throw failure('authenticated_origin_mismatch');
   const track = trackFor(value.kind);
   if (!Number.isInteger(value.sequence) || value.sequence < 0 || value.sequence > 0xffffffff || !validTimestamp(value.timestamp)) throw failure('invalid_authenticated_timing');
-  if (typeof value.key !== 'boolean' || value.sampleRate !== 16000 || !(value.payload instanceof Uint8Array) || !value.payload.length || value.payload.length > MAX_FRAME_BYTES) throw failure('invalid_authenticated_frame');
+  if (typeof value.key !== 'boolean' || value.sampleRate !== (value.kind === KIND.OPUS ? 48000 : 16000) || !(value.payload instanceof Uint8Array) || !value.payload.length || value.payload.length > MAX_FRAME_BYTES) throw failure('invalid_authenticated_frame');
   if (track === 'video') {
     if (!Number.isInteger(value.width) || !Number.isInteger(value.height) || value.width < 1 || value.height < 1 || value.width > 320 || value.height > 192) throw failure('invalid_authenticated_dimensions');
   } else if (value.width !== 0 || value.height !== 0 || value.key) throw failure('invalid_authenticated_dimensions');
-  if (track === 'audio' && (value.payload.length !== 1280 || value.payload.length % 2)) throw failure('invalid_authenticated_audio');
+  if (track === 'audio' && (value.kind === KIND.OPUS ? value.payload.length > 4096 : value.payload.length !== 1280)) throw failure('invalid_authenticated_audio');
   if ((track === 'presence' || track === 'chat') && value.payload.length > 4096) throw failure('invalid_authenticated_control');
   return track;
 }
@@ -369,7 +370,7 @@ export class KingGossipSecurity {
       // be reused without changing or retaining an in-flight frame's bytes.
       const data = this.innerEncoder.encode({ type: messageTypes[track], timestamp: inner.timestamp || 1, data: inner });
       if (data.byteLength > MAX_FRAME_BYTES) throw failure('security_frame_too_large');
-      const protectedFrame = await session.protectFrame({ data, runtimePath: 'wlvc_sfu', codecId: track === 'video' ? 'wlvc_wasm' : 'wlvc_unknown', trackKind: track === 'audio' || track === 'video' ? track : 'data', frameKind: track === 'video' ? (inner.key ? 'keyframe' : 'delta') : track === 'audio' ? 'audio' : 'control', trackId: track, timestamp: inner.timestamp, binaryOnly: true });
+      const protectedFrame = await session.protectFrame({ data, runtimePath: 'wlvc_sfu', codecId: codecForKind(inner.kind), trackKind: track === 'audio' || track === 'video' ? track : 'data', frameKind: track === 'video' ? (inner.key ? 'keyframe' : 'delta') : track === 'audio' ? 'audio' : 'control', trackId: track, timestamp: inner.timestamp, binaryOnly: true });
       this.assertCurrent(generation, revision);
       if (protectedFrame.envelope.byteLength > MAX_FRAME_BYTES) throw failure('security_frame_too_large');
       this.counts.encryptedFrames += 1;
@@ -392,7 +393,7 @@ export class KingGossipSecurity {
       if (envelope.length > MAX_FRAME_BYTES) throw failure('security_frame_too_large');
       decoded = decodeProtectedFrameEnvelope(envelope);
       const header = decoded.header;
-      if (!Number.isSafeInteger(header.sequence) || header.sequence < 1 || header.runtime_path !== 'wlvc_sfu' || header.codec_id !== (track === 'video' ? 'wlvc_wasm' : 'wlvc_unknown') || header.track_kind !== (track === 'audio' || track === 'video' ? track : 'data')) throw failure('invalid_authenticated_frame');
+      if (!Number.isSafeInteger(header.sequence) || header.sequence < 1 || header.runtime_path !== 'wlvc_sfu' || header.codec_id !== codecForKind(frame.kind) || header.track_kind !== (track === 'audio' || track === 'video' ? track : 'data')) throw failure('invalid_authenticated_frame');
       if (this.queuedBytes + envelope.length > MAX_QUEUED_BYTES) throw failure('security_queue_full');
     } catch (error) { this.counts.rejectedFrames += 1; return Promise.reject(error); }
     const key = `${publisher}:${track}`;
@@ -416,7 +417,7 @@ export class KingGossipSecurity {
       state.activeEntry = entry;
       try {
         this.assertCurrent(entry.generation, entry.revision);
-        const data = await this.session.decryptFrame({ data: entry.decoded.ciphertext, protected: entry.decoded.header, publisherUserId: entry.publisher, runtimePath: 'wlvc_sfu', codecId: entry.track === 'video' ? 'wlvc_wasm' : 'wlvc_unknown', trackId: entry.track, timestamp: entry.timestamp });
+        const data = await this.session.decryptFrame({ data: entry.decoded.ciphertext, protected: entry.decoded.header, publisherUserId: entry.publisher, runtimePath: 'wlvc_sfu', codecId: codecForKind(entry.kind), trackId: entry.track, timestamp: entry.timestamp });
         this.assertCurrent(entry.generation, entry.revision);
         const inner = decodeInner(data);
         validateInner(inner, entry.publisher);

@@ -9,11 +9,12 @@ Build the native runtime as described in the root README, then run:
 
 ```sh
 npm test
-node --test test/kingrt-browser.spec.mjs
+node --test test/king-opus.spec.mjs
+KINGRT_BROWSER_MAX_PEERS=3 KINGRT_BROWSER_FIDELITY=1 node --test test/kingrt-browser.spec.mjs
 ```
 
 The browser test grows one → three → ten participants. It checks original native
-WLVC encoding/decoding, original King audio DSP, IIBIN transport, protected media
+WLVC encoding/decoding, fixed native Opus audio, IIBIN transport, protected media
 and chat, original PHP admission/signaling, sparse neighbor links and fresh
 per-origin delivery after repair and rejoin. Reports distinguish PHP streams
 development tests from actual native King execution. The current proof is
@@ -27,12 +28,14 @@ deeper wire inspection. A real-call replay subsequently exposed severe visual
 artifacts at the adaptive policy's quality-one setting. Current validation uses
 fixed compiled WLVC 320×192, quality 60, three DWT levels, native keyframe interval
 eight and a 12 fps schedule, without automatic quality/bitrate/frame-rate policy
-or added compression. Native sources and WASM are unchanged. New codec and
-native-head one/three-participant fidelity checks passed: all six app paths
+or added compression. Native sources and WASM are unchanged. The preceding codec and
+native-head one/three-participant fidelity checks passed, before the audio/CPU update: all six app paths
 matched generated Sputnik images at a minimum 33.05 dB PSNR, with at least
 11.66 rendered fps and 24.987 real audio blocks/s. Controls and recovery passed.
 The user's restarted three-participant call was reported clear. Fixed-profile
 ten-peer readiness and a replacement Mac package remain pending.
+The current audio/CPU update passes 134 offline checks, but has no new browser
+quality or CPU result: local listeners are blocked in this execution environment.
 See [validation details](kingrt-validation.md).
 
 Every remote origin must sustain at least 18 real completed 40 ms audio buffers
@@ -43,6 +46,14 @@ quality. Earlier browser-codec measurements are archived and do not establish
 current acceptance.
 
 ## Optional human session
+
+`npm run test:local` opens the owned visible testing window and starts two named
+Sputniks using one shared headless Chrome parent with isolated contexts. It does
+not request the human camera/microphone until the user joins. Ctrl+C closes all
+owned processes. This command still needs actual execution after the current
+sandbox restriction is removed. The scripted quality fixtures above must pass
+before claiming the replacement audio works.
+
 
 `npm run test:live` starts a persistent native head and prints its URLs and log
 directory. It does not open a browser or start capture. A human can join

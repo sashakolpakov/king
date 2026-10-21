@@ -41,6 +41,29 @@ test('microphone worklet produces portable 40 ms PCM at both common hardware rat
 });
 
 
+test('Opus worklet preserves 48 kHz Float32 samples and clears partial capture on mute', () => {
+  const source = readFileSync(new URL('../src/audio-worklet.js', import.meta.url), 'utf8');
+  let Processor; const messages = [];
+  runInNewContext(source, { sampleRate: 48000,
+    AudioWorkletProcessor: class { constructor() { this.port = { postMessage: data => messages.push(data) }; } },
+    registerProcessor: (_name, implementation) => { Processor = implementation; },
+  });
+  const capture = new Processor();
+  capture.port.onmessage({ data: { enabled: true, revision: 0, protocol: 3, clock: true } });
+  const input = Float32Array.from({ length: 1920 }, (_, index) => .005 * Math.sin(2 * Math.PI * 10000 * index / 48000));
+  for (let index = 0; index < input.length; index += 128) capture.process([[input.subarray(index, index + 128)]], [[new Float32Array(128)]]);
+  const packet = messages.find(data => data.type === 'audio');
+  assert.equal(packet.format, 'float32'); assert.equal(packet.sampleRate, 48000); assert.equal(packet.revision, 0);
+  assert.deepEqual(new Float32Array(packet.buffer), input, 'no gate, quantization or aliasing resampler before Opus');
+  capture.process([[new Float32Array(128).fill(.8)]], [[new Float32Array(128)]]);
+  capture.port.onmessage({ data: { enabled: false, revision: 1 } });
+  capture.port.onmessage({ data: { enabled: true, revision: 2 } });
+  capture.process([[new Float32Array(1920)]], [[new Float32Array(1920)]]);
+  const audio = messages.filter(data => data.type === 'audio');
+  assert.equal(audio.length, 2); assert.equal(audio[1].revision, 2);
+  assert.ok(new Float32Array(audio[1].buffer).every(value => value === 0));
+});
+
 test('mute watermarks discard delayed pre-mute media without discarding later valid audio', () => {
   const runtime = new MediaRuntime(); runtime.active = true;
   runtime.audioContext = { state: 'suspended' };
@@ -79,13 +102,16 @@ test('a loaded legacy page receives only bare audio from a lazily updated workle
   capture.process([[new Float32Array(4800).fill(0.25)]], [[new Float32Array(4800)]]);
   assert.equal(messages.length, 2);
   assert.ok(messages.every(message => Object.prototype.toString.call(message) === '[object ArrayBuffer]' && message.byteLength === 1280));
-  const sent = [];
-  const modern = new MediaRuntime({ onEncoded: frame => sent.push(frame) }); modern.active = true; modern.audioProcessor = { processMono: samples => samples };
+  const encoded = [];
+  const modern = new MediaRuntime(); modern.active = true;
+  modern.audioEncoder = { encode: samples => encoded.push(samples) };
   modern.receiveCapture(new ArrayBuffer(1280));
   modern.receiveCapture({ type: 'audio', buffer: new ArrayBuffer(1280), revision: 0 });
+  modern.receiveCapture({ type: 'audio', format: 'float32', sampleRate: 48000, buffer: new ArrayBuffer(7680), revision: 0 });
   modern.captureRevision = 1;
-  modern.receiveCapture({ type: 'audio', buffer: new ArrayBuffer(1280), revision: 0 });
-  assert.equal(sent.length, 2, 'modern pages accept legacy capture but reject stale typed revisions');
+  modern.receiveCapture({ type: 'audio', format: 'float32', sampleRate: 48000, buffer: new ArrayBuffer(7680), revision: 0 });
+  assert.equal(encoded.length, 1, 'Opus capture requires Float32 at 48 kHz and rejects stale revisions without PCM fallback');
+
 });
 
 
@@ -240,19 +266,19 @@ test('selected transport statistics report actual rates and reset their baseline
 
 
 test('a quick mute and unmute discards partial ScriptProcessor capture even without an intervening callback', () => {
-  const sent = [], runtime = new MediaRuntime({ onEncoded: frame => sent.push(frame.payload.slice()) });
-  runtime.active = true; runtime.tick = () => {}; runtime.audioProcessor = { processMono: samples => samples, reset() {}, close() {} };
+  const sent = [], runtime = new MediaRuntime();
+  runtime.active = true; runtime.tick = () => {}; runtime.audioEncoder = { encode: samples => sent.push(samples.slice()), close() {} };
   let node;
-  runtime.audioContext = { sampleRate: 16000, destination: {}, createScriptProcessor() { node = { connect() {}, disconnect() {} }; return node; } };
+  runtime.audioContext = { sampleRate: 48000, destination: {}, createScriptProcessor() { node = { connect() {}, disconnect() {} }; return node; } };
   runtime.useScriptCapture('test');
   const process = input => node.onaudioprocess({ inputBuffer: { getChannelData: () => input }, outputBuffer: { getChannelData: () => new Float32Array(input.length) } });
-  process(new Float32Array(400).fill(.5));
+  process(new Float32Array(1200).fill(.5));
   runtime.setMicrophone(false); runtime.setMicrophone(true);
-  process(new Float32Array(400));
+  process(new Float32Array(1200));
   assert.equal(sent.length, 0, 'pre-mute partial samples must not complete a new capture block');
-  process(new Float32Array(240));
+  process(new Float32Array(720));
   assert.equal(sent.length, 1); assert.ok(sent[0].every(value => value === 0));
-  runtime.audioProcessor.close();
+  runtime.audioEncoder.close();
 });
 
 
@@ -408,5 +434,11 @@ test('transport sampling bounds getStats overlap and ignores a retired media ses
   ]));
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(firstMedia.networkRttMs, 0); assert.equal(secondMedia.networkRttMs, 0, 'stale async metadata cannot tune a new media session');
-  assert.equal(mesh.transportSample, null);
+  assert.equal(mesh.transportSample, null); assert.equal(mesh.latestTransportStats, null, 'retired samples cannot populate UI monitoring');
+  mesh.sampleTransportStats(); assert.equal(calls, 2);
+  finish(new Map([
+    ['pair', { id: 'pair', type: 'candidate-pair', state: 'succeeded', nominated: true, currentRoundTripTime: .04, timestamp: 2000, bytesSent: 200, bytesReceived: 200 }],
+  ]));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(mesh.latestTransportStats.links[0].rttMs, 40); assert.equal(secondMedia.networkRttMs, 40);
 });

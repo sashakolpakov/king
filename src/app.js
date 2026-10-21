@@ -194,7 +194,9 @@ mesh.addEventListener('peers', ({ detail }) => { peers = detail; renderPeers(); 
 mesh.addEventListener('frame', ({ detail: { peerId, frame } }) => {
   try {
     const tile = tiles.get(peerId); if (!tile || peers.find(peer => peer.id === peerId)?.camera === false) return;
-    tile.canvas.width = frame.displayWidth || frame.width; tile.canvas.height = frame.displayHeight || frame.height;
+    const width = frame.displayWidth || frame.width, height = frame.displayHeight || frame.height;
+    if (tile.canvas.width !== width) tile.canvas.width = width;
+    if (tile.canvas.height !== height) tile.canvas.height = height;
     tile.canvas.getContext('2d').drawImage(frame, 0, 0); tile.canvas.hidden = false; tile.frames++;
     mesh.markRendered?.(peerId);
     tile.canvas.dataset.frames = String(tile.frames);
@@ -219,9 +221,9 @@ function renderStats() {
   $('stats').textContent = `${detail.channels ?? 0}/${detail.neighbors ?? 0} neighbor links · ${detail.receivedVideo ?? 0} video frames · ${detail.receivedAudio ?? 0} audio blocks · ${detail.forwarded ?? 0} forwarded` +
     (rtt.length ? ` · ${(Math.max(...rtt)).toFixed(1)} ms RTT` : '') + (up && down ? ` · ↑ ${up} ↓ ${down}` : '');
 }
-const transportTimer = setInterval(async () => {
+const transportTimer = setInterval(() => {
   if (!joined) { transportStats = null; return; }
-  try { transportStats = await mesh.getTransportStats(); renderStats(); } catch { /* The next sample can recover after a link closes. */ }
+  transportStats = mesh.latestTransportStats; renderStats();
 }, 5000);
 mesh.addEventListener('error', ({ detail }) => {
   if (joined) toast(detail.message); else $('join-error').textContent = detail.message;

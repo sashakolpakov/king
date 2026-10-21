@@ -49,6 +49,7 @@ export class MeshClient extends EventTarget {
     this.linkGenerations = new Map();
     this.renderTimes = new Map();
     this.transportPrevious = new Map();
+    this.latestTransportStats = null;
     this.diagnosticHistory = [];
     this.diagnosticTimes = new Map();
     this.diagnosticCounts = {};
@@ -98,6 +99,7 @@ export class MeshClient extends EventTarget {
         muted: this.isPeerMuted(peer.id),
         lastPresenceAt: peer.lastSeen ?? null, lastRenderedAt: this.renderTimes.get(peer.id) ?? null })),
       media: this.media?.diagnostics() ?? null,
+      transport: this.latestTransportStats,
       protocol: { data: 'kingrt-iibin', routing: 'KingRT GossipController', head: 'php',
         serializedPackets: this.packetEncoder.misses || 0, reusedPacketSerializations: this.packetEncoder.hits || 0 },
       security: this.security?.diagnostics() ?? null,
@@ -156,7 +158,9 @@ export class MeshClient extends EventTarget {
     if (this.transportSample) return;
     const token = { session: this.session, media: this.media };
     this.transportSample = token;
-    this.getTransportStats().catch(error => {
+    this.getTransportStats().then(sample => {
+      if (this.transportSample === token && token.session === this.session && token.media === this.media) this.latestTransportStats = sample;
+    }).catch(error => {
       if (this.transportSample === token) this.diagnostic('transport-sample-error', { reason: error.name || 'stats-unavailable' }, 5000);
     }).finally(() => { if (this.transportSample === token) this.transportSample = null; });
   }
@@ -611,7 +615,7 @@ export class MeshClient extends EventTarget {
 
   async publish(frame) {
     if (!this.id || !this.gossip || !this.wantConnected || !this.peers.size) return false;
-    const group = frame.kind === KIND.AUDIO ? 'audio' : frame.kind === KIND.PRESENCE ? 'presence' : frame.kind === KIND.CONTROL ? 'control' : frame.kind === KIND.CHAT ? 'chat' : 'video';
+    const group = isAudioKind(frame.kind) ? 'audio' : frame.kind === KIND.PRESENCE ? 'presence' : frame.kind === KIND.CONTROL ? 'control' : frame.kind === KIND.CHAT ? 'chat' : 'video';
     const context = this.session, media = this.media;
     const complete = { width: 0, height: 0, sampleRate: 16000, key: false, timestamp: Math.round(performance.now() * 1000), ...frame,
       origin: this.id, sequence: this.sequences[group]++ >>> 0 };
@@ -711,7 +715,7 @@ export class MeshClient extends EventTarget {
     this.packetEncoder.clear();
     this.peers.clear(); this.neighbors.clear(); this.seen.clear(); this.assembler.clear(); this.repairTimes.clear(); this.repairFailures.clear(); this.linkGenerations.clear(); this.renderTimes.clear(); this.transportPrevious.clear();
     this.lastConnectionCheck = null; this.repairGraceUntil = 0;
-    this.transportSample = null;
+    this.transportSample = null; this.latestTransportStats = null;
     this.setState('idle', 'Call ended'); this.emitPeers(); this.emitStats();
   }
 }

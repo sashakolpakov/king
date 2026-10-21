@@ -94,7 +94,7 @@ export function createCoordinator(options = {}) {
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, { Allow: 'GET, HEAD' }); res.end(); return; }
     if (pathname === '/api/config') {
       const lanAddresses = options.lanAddresses ?? [...new Set(Object.values(networkInterfaces()).flat().filter(value => value && value.family === 'IPv4' && !value.internal).map(value => value.address))];
-      return json(res, 200, { protocolVersion: 3, protocol: 'kingrt-php-iibin', codecs: { video: 'wlvc_wasm', audio: 'king_pcm16' }, protectedMediaRequired: true,
+      return json(res, 200, { protocolVersion: 3, protocol: 'kingrt-php-iibin', codecs: { video: 'wlvc_wasm', audio: 'opus' }, protectedMediaRequired: true,
         signalingPath: '/ws', iceServers, maxPeers, mediaRelay: false, lanAddresses, httpsPort: httpsServer?.address()?.port ?? null,
         ...(fingerprint ? { certificateFingerprint: fingerprint } : {}) });
     }

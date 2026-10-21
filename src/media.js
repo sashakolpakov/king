@@ -1,11 +1,12 @@
-import { KIND } from './packet.js';
-import { createKingAudioProcessor } from './codecs/king-audio.js';
-import { createKingVideoEncoder, createKingVideoDecoder, parseKingVideoFrame, KING_VIDEO_PROFILE } from './codecs/king-video.js';
+import { KIND, isAudioKind } from './packet.js';
+import { createOpusAudioEncoder, OpusAudioDecoder, AudioReorderBuffer } from './codecs/opus.js';
+import { createKingVideoEncoder, createKingVideoDecoder, parseKingVideoHeader, KING_VIDEO_PROFILE } from './codecs/king-video.js';
 
 const WIDTH = 320;
 const HEIGHT = 192;
 const FPS = 12;
-const AUDIO_RATE = 16000;
+const AUDIO_RATE = 48000;
+const AUDIO_SAMPLES = 1920;
 const later = (a, b) => a !== b && ((a - b) >>> 0) < 0x80000000;
 export const VIDEO_PROFILE = Object.freeze({ ...KING_VIDEO_PROFILE, fps: FPS });
 
@@ -20,15 +21,15 @@ export class MediaRuntime {
     this.onDiagnostic = onDiagnostic || (() => {});
     this.onCapabilities = onCapabilities || (() => {});
     this.codecs = { createVideoEncoder: createKingVideoEncoder, createVideoDecoder: createKingVideoDecoder,
-      createAudioProcessor: createKingAudioProcessor, ...codecs };
+      createAudioEncoder: createOpusAudioEncoder, createAudioDecoder: options => new OpusAudioDecoder(options), ...codecs };
     this.active = false;
     this.startRevision = 0;
     this.starting = false;
     this.microphone = true;
     this.camera = true;
     this.videoCodec = 'wlvc';
-    this.capabilities = { wlvc: true, audio: { king: true, pcm: true } };
-    this.audioSelection = { codec: 'king_pcm16', sampleRate: AUDIO_RATE };
+    this.capabilities = { wlvc: true, audio: { opus: true, sampleRate: AUDIO_RATE } };
+    this.audioSelection = { codec: 'opus', sampleRate: AUDIO_RATE };
     this.audioEncodingRevision = 0;
     this.videoReorderWaitMs = 200;
     this.audioLeadSeconds = .025;
@@ -42,7 +43,7 @@ export class MediaRuntime {
     this.captureMessages = 0;
     this.videoCount = 0;
     this.stats = { audioPackets: 0, videoFrames: 0, videoPayloadBytes: 0, videoTransportRejected: 0,
-      decodedAudio: 0, playedAudio: 0, completedAudio: 0, concealedAudio: 0, completedConcealedAudio: 0, decodedVideo: 0, audioLevel: 0, audioState: 'closed', videoCodec: 'wlvc', audioCodec: 'king_pcm16', audioUnderruns: 0, audioSkipped: 0, videoErrors: 0 };
+      decodedAudio: 0, playedAudio: 0, completedAudio: 0, concealedAudio: 0, completedConcealedAudio: 0, decodedVideo: 0, audioLevel: 0, audioState: 'closed', videoCodec: 'wlvc', audioCodec: 'opus', audioUnderruns: 0, audioSkipped: 0, videoErrors: 0 };
   }
 
   diagnostics() {
@@ -52,7 +53,7 @@ export class MediaRuntime {
       captureMessages: this.captureMessages, lastCaptureMessageAt: this.lastCaptureMessageAt ?? null,
       captureRms: this.captureRms ?? null,
       microphone: this.microphone, camera: this.camera, codec: this.videoCodec,
-      audioCodec: this.stats.audioCodec, audioEncoder: { backend: this.audioProcessor?.backend || null, processedBlocks: this.kingAudioBlocks || 0 },
+      audioCodec: this.stats.audioCodec, audioEncoder: this.audioEncoder ? { backend: this.audioEncoder.backend, ...this.audioEncoder.stats } : null,
       audioCapabilities: this.capabilities.audio, videoProfile: { ...VIDEO_PROFILE },
       videoTransportRejected: this.stats.videoTransportRejected,
       networkRttMs: this.networkRttMs, videoReorderWaitMs: this.videoReorderWaitMs, audioLeadMs: this.audioLeadSeconds * 1000,
@@ -65,7 +66,7 @@ export class MediaRuntime {
         completed: peer.completed, queuedPackets: peer.packets.size, scheduledAheadMs: Math.max(0, (peer.nextTime - now) * 1000),
         latePackets: peer.latePackets || 0,
         concealed: peer.concealed || 0, completedConcealed: peer.completedConcealed || 0,
-        codec: 'king_pcm16', decoderErrors: peer.decoderErrors || 0,
+        codec: peer.kind === KIND.OPUS ? 'opus' : 'king_pcm16', decoderErrors: peer.decoderErrors || 0,
         decoder: peer.audioDecoder ? { ...peer.audioDecoder.stats } : null,
         playingSources: peer.sources.size, level: peer.level, lastReceivedAt: peer.lastReceivedAt,
         lastScheduledAt: peer.lastScheduledAt ?? null, lastCompletedAt: peer.lastCompletedAt ?? null,
@@ -126,7 +127,7 @@ export class MediaRuntime {
   async startAudio(startRevision = this.startRevision) {
     const Context = globalThis.AudioContext || globalThis.webkitAudioContext;
     if (!Context) throw new Error('Web Audio is unavailable in this browser');
-    this.audioContext = new Context({ latencyHint: 'interactive' });
+    this.audioContext = new Context({ latencyHint: 'interactive', sampleRate: AUDIO_RATE });
     const context = this.audioContext, stream = this.stream;
     const current = () => this.active && this.startRevision === startRevision && this.audioContext === context && this.stream === stream;
     this.audioContext.onstatechange = () => {
@@ -134,14 +135,21 @@ export class MediaRuntime {
       this.onDiagnostic('audio-state', { state: this.stats.audioState });
       this.onStats(this.stats);
     };
-    this.output = this.audioContext.createDynamicsCompressor();
-    this.output.threshold.value = -12; this.output.knee.value = 18; this.output.ratio.value = 6;
-    this.output.attack.value = 0.003; this.output.release.value = 0.15;
+    this.output = this.audioContext.createGain();
+    this.output.gain.value = 1;
     this.output.connect(this.audioContext.destination);
     this.resumeAudio();
-    const processor = await this.codecs.createAudioProcessor({ sampleRate: AUDIO_RATE });
-    if (!current()) { processor.close(); return; }
-    this.audioProcessor = processor;
+    if (context.sampleRate !== AUDIO_RATE) throw new Error('KingRT Opus capture requires a 48 kHz audio context');
+    const encoder = await this.codecs.createAudioEncoder({
+      onPacket: packet => {
+        if (!current() || !this.microphone || packet.revision !== this.captureRevision) return;
+        this.stats.audioPackets++;
+        this.onEncoded({ kind: KIND.OPUS, payload: packet.payload, sampleRate: AUDIO_RATE, timestamp: packet.timestampUs });
+      },
+      onError: error => { if (current()) this.onError(`KingRT Opus capture: ${error.message}`); },
+    });
+    if (!current()) { encoder.close(); return; }
+    this.audioEncoder = encoder;
     if (stream.getAudioTracks().length) {
       this.audioSource = context.createMediaStreamSource(new MediaStream(stream.getAudioTracks()));
       this.captureAnalyser = this.audioContext.createAnalyser();
@@ -155,7 +163,7 @@ export class MediaRuntime {
       if (!current()) return;
       this.captureNode = new AudioWorkletNode(this.audioContext, 'king-capture', { channelCount: 1, channelCountMode: 'explicit', numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
       this.captureNode.port.onmessage = ({ data }) => this.receiveCapture(data);
-      this.captureNode.port.postMessage({ enabled: this.microphone, revision: this.captureRevision, protocol: 2, clock: true });
+      this.captureNode.port.postMessage({ enabled: this.microphone, revision: this.captureRevision, protocol: 3, clock: true });
       const node = this.captureNode;
       node.onprocessorerror = () => {
         if (!this.active || this.captureNode !== node) return;
@@ -182,29 +190,19 @@ export class MediaRuntime {
     }
     const node = this.audioContext.createScriptProcessor(4096, 1, 1);
     this.captureNode = node;
-    let position = 0, sum = 0, remaining = this.audioContext.sampleRate / AUDIO_RATE;
-    let revision = this.captureRevision;
-    const ratio = remaining;
-    let bytes = new ArrayBuffer(1280), view = new DataView(bytes);
+    let position = 0, revision = this.captureRevision;
+    let samples = new Float32Array(AUDIO_SAMPLES);
     node.onaudioprocess = event => {
       event.outputBuffer.getChannelData(0).fill(0);
       this.tick();
-      if (revision !== this.captureRevision) {
-        revision = this.captureRevision; position = 0; sum = 0; remaining = ratio;
-        bytes = new ArrayBuffer(1280); view = new DataView(bytes);
-      }
-      if (!this.active || !this.microphone) { position = 0; sum = 0; remaining = ratio; return; }
-      for (const sample of event.inputBuffer.getChannelData(0)) {
-        let weight = 1;
-        while (weight > 1e-8) {
-          const used = Math.min(weight, remaining);
-          sum += sample * used; remaining -= used; weight -= used;
-          if (remaining < 1e-8) {
-            view.setInt16(position++ * 2, Math.round(Math.max(-1, Math.min(1, sum / ratio)) * 32767), true);
-            sum = 0; remaining = ratio;
-            if (position === 640) { this.sendAudio(bytes); bytes = new ArrayBuffer(1280); view = new DataView(bytes); position = 0; }
-          }
-        }
+      if (revision !== this.captureRevision) { revision = this.captureRevision; position = 0; samples = new Float32Array(AUDIO_SAMPLES); }
+      if (!this.active || !this.microphone) { position = 0; return; }
+      const input = event.inputBuffer.getChannelData(0);
+      for (let offset = 0; offset < input.length;) {
+        const length = Math.min(AUDIO_SAMPLES - position, input.length - offset);
+        samples.set(input.subarray(offset, offset + length), position);
+        position += length; offset += length;
+        if (position === AUDIO_SAMPLES) { this.sendAudio(samples); samples = new Float32Array(AUDIO_SAMPLES); position = 0; }
       }
     };
     this.captureAnalyser?.connect(node);
@@ -237,31 +235,26 @@ export class MediaRuntime {
 
   receiveCapture(data) {
     this.captureMessages++; this.lastCaptureMessageAt = Date.now();
-    if (data instanceof ArrayBuffer) this.sendAudio(data);
-    else if (data?.type === 'audio' && data.buffer instanceof ArrayBuffer && data.revision === this.captureRevision) this.sendAudio(data.buffer);
+    if (data?.type === 'audio' && data.format === 'float32' && data.sampleRate === AUDIO_RATE &&
+        data.buffer instanceof ArrayBuffer && data.revision === this.captureRevision) this.sendAudio(new Float32Array(data.buffer));
     else if (data?.type === 'tick') this.tick();
   }
 
   resumeAudio() { return this.audioContext?.resume().catch(error => this.onError(`Audio playback: ${error.message}`)); }
 
-  sendAudio(buffer) {
-    if (!this.active || !this.microphone || !this.audioProcessor || buffer.byteLength !== 1280) return;
-    const input = new Float32Array(640), view = new DataView(buffer);
-    for (let index = 0; index < input.length; index++) input[index] = view.getInt16(index * 2, true) / 32768;
-    const processed = this.audioProcessor.processMono(input), payload = new Uint8Array(1280), output = new DataView(payload.buffer);
-    for (let index = 0; index < processed.length; index++) output.setInt16(index * 2, Math.round(processed[index] * 32767), true);
-    this.lastAudioCaptureAt = Date.now(); this.stats.audioPackets++; this.kingAudioBlocks = (this.kingAudioBlocks || 0) + 1;
-    this.onEncoded({ kind: KIND.AUDIO, payload, sampleRate: AUDIO_RATE, timestamp: Math.round(performance.now() * 1000) });
+  sendAudio(samples) {
+    if (!this.active || !this.microphone || !this.audioEncoder || !(samples instanceof Float32Array) || samples.length !== AUDIO_SAMPLES) return;
+    this.lastAudioCaptureAt = Date.now();
+    const timestampUs = Math.max((this.lastAudioTimestampUs || 0) + 1, Math.round(performance.now() * 1000));
+    this.lastAudioTimestampUs = timestampUs;
+    this.audioEncoder.encode(samples, timestampUs, { revision: this.captureRevision });
   }
-
-  resetAudioProcessor() { this.audioProcessor?.reset(); }
 
   setMicrophone(enabled) {
     this.microphone = Boolean(enabled);
     this.captureRevision++;
     for (const track of this.stream?.getAudioTracks() || []) track.enabled = this.microphone;
     this.captureNode?.port?.postMessage({ enabled: this.microphone, revision: this.captureRevision });
-    this.resetAudioProcessor();
     this.onDiagnostic('microphone', { enabled: this.microphone });
   }
 
@@ -330,7 +323,7 @@ export class MediaRuntime {
 
   receive(packet) {
     if (!this.active) return;
-    if (packet.kind === KIND.AUDIO) this.receiveAudio(packet);
+    if (isAudioKind(packet.kind)) this.receiveAudio(packet);
     else if (packet.kind === KIND.WLVC) this.receiveVideo(packet);
   }
 
@@ -363,6 +356,7 @@ export class MediaRuntime {
   resetPeerAudio(peer) {
     peer.audioGeneration = (peer.audioGeneration || 0) + 1;
     peer.audioDecoder?.close(); peer.audioDecoder = null;
+    peer.audioReorder?.clear(); peer.audioReorder = null;
     peer.packets.clear();
     for (const source of peer.sources) { source.kingCanceled = true; try { source.stop(); } catch {} }
     peer.nextTime = 0; peer.started = false; peer.missingSince = 0;
@@ -371,7 +365,9 @@ export class MediaRuntime {
   }
 
   receiveAudio(packet) {
-    if (!this.audioContext || packet.payload.length !== 1280 || packet.sampleRate !== AUDIO_RATE) return;
+    const opus = packet.kind === KIND.OPUS;
+    if (!this.audioContext || (opus ? packet.payload.length < 1 || packet.payload.length > 4096 || packet.sampleRate !== AUDIO_RATE :
+        packet.kind !== KIND.AUDIO || packet.payload.length !== 1280 || packet.sampleRate !== 16000)) return;
     if (packet.timestamp <= (this.remotePresence.get(packet.origin)?.audioCutoff ?? -1)) return;
     const now = performance.now();
     let peer = this.audioPeers.get(packet.origin);
@@ -395,11 +391,40 @@ export class MediaRuntime {
     if (later(packet.sequence, peer.codecSequence)) peer.codecSequence = packet.sequence;
     if (!this.acceptAudioSequence(peer, packet.sequence, now)) return;
     if (peer.packets.has(packet.sequence)) return;
-    const samples = new Float32Array(packet.payload.byteLength / 2);
-    const view = new DataView(packet.payload.buffer, packet.payload.byteOffset, packet.payload.byteLength);
-    for (let index = 0; index < samples.length; index++) samples[index] = view.getInt16(index * 2, true) / 32768;
+    if (opus) {
+      if (!peer.audioReorder) peer.audioReorder = new AudioReorderBuffer({
+        ...this.audioReorderOptions,
+        onReset: () => peer.audioDecoder?.reset(),
+        onPacket: encoded => {
+          if (!this.active || this.audioPeers.get(packet.origin) !== peer) return;
+          if (!peer.audioDecoder || peer.audioDecoder.closed) {
+            const generation = peer.audioGeneration;
+            peer.audioDecoder = this.codecs.createAudioDecoder({
+              onAudio: audio => {
+                if (!this.active || this.audioPeers.get(packet.origin) !== peer || peer.audioGeneration !== generation ||
+                    audio.timestampUs <= (this.remotePresence.get(packet.origin)?.audioCutoff ?? -1)) return;
+                this.queueDecodedAudio(peer, packet.origin, audio.sequence, audio.samples, audio.sampleRate);
+              },
+              onError: error => {
+                if (!this.active || this.audioPeers.get(packet.origin) !== peer || peer.audioGeneration !== generation) return;
+                peer.decoderErrors = (peer.decoderErrors || 0) + 1;
+                this.onDiagnostic('audio-decoder-error', { peerId: packet.origin, codec: 'opus', reason: error.message });
+              },
+            });
+          }
+          peer.audioDecoder.decode(encoded);
+        },
+      });
+      if (!peer.audioReorder.push({ ...packet, timestampUs: packet.timestamp, durationUs: 40000 }, now)) return;
+    } else {
+      // Receive compatibility for an already open older page. New capture
+      // always emits Opus; codec failure never selects a PCM fallback.
+      const samples = new Float32Array(packet.payload.byteLength / 2);
+      const view = new DataView(packet.payload.buffer, packet.payload.byteOffset, packet.payload.byteLength);
+      for (let index = 0; index < samples.length; index++) samples[index] = view.getInt16(index * 2, true) / 32768;
+      this.queueDecodedAudio(peer, packet.origin, packet.sequence, samples, 16000);
+    }
     peer.received++; peer.lastReceivedAt = Date.now(); peer.lastReceiveMono = now;
-    this.queueDecodedAudio(peer, packet.origin, packet.sequence, samples, AUDIO_RATE);
   }
 
   acceptAudioSequence(peer, sequence, now = performance.now()) {
@@ -486,6 +511,7 @@ export class MediaRuntime {
     try {
     const now = performance.now();
     for (const [peerId, peer] of this.audioPeers) {
+      peer.audioReorder?.tick(now);
       this.pruneLateAudio(peer);
       if (!peer.started && !peer.packets.size) continue;
       if (!peer.started && now - peer.arrival < 80) continue;
@@ -537,7 +563,7 @@ export class MediaRuntime {
   receiveVideo(packet) {
     if (packet.timestamp <= (this.remotePresence.get(packet.origin)?.videoCutoff ?? -1)) return;
     try {
-      const header = parseKingVideoFrame(packet.payload);
+      const header = parseKingVideoHeader(packet.payload);
       if (header.width !== packet.width || header.height !== packet.height || header.key !== packet.key) throw Error('WLVC metadata mismatch');
       packet.wlvcLevels = header.levels;
     } catch (error) { const peer = this.videoPeers.get(packet.origin); if (peer) this.resetVideoPeer(peer); this.stats.videoErrors++; this.onDiagnostic('video-rejected', { peerId: packet.origin, reason: error.message }); return; }
@@ -616,7 +642,7 @@ export class MediaRuntime {
     this.startRevision++;
     this.starting = false;
     this.audioEncodingRevision++;
-    this.audioProcessor?.close(); this.audioProcessor = null;
+    this.audioEncoder?.close(); this.audioEncoder = null;
     this.videoEncodingRevision++;
     if (this.visibilityHandler) document.removeEventListener('visibilitychange', this.visibilityHandler);
     this.visibilityHandler = null;

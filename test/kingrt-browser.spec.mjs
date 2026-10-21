@@ -27,7 +27,7 @@ assert.ok(!fidelity || maximum === 3 && !profileOnly && !onsetOnly, 'Pixel fidel
 const scenario = scaleOnset ? 'original native King/WLVC acceptance: eight baseline, ninth fresh coverage, ten quality and recovery'
   : onsetOnly ? 'original KingRT targeted eight-to-nine JavaScript onset profile'
     : profileOnly ? 'original KingRT bounded staged scaling profile'
-      : `original PHP sessions, WLVC, King DSP and protected IIBIN gossip work at ${maximum === 3 ? 'one and three' : 'one, three and ten'} participants`;
+      : `original PHP sessions, WLVC, Opus and protected IIBIN gossip work at ${maximum === 3 ? 'one and three' : 'one, three and ten'} participants`;
 test(scenario, { timeout: scaleOnset ? 120000 : profileOnly ? maximum === 6 ? 60000 : 100000 : 90000 }, async t => {
   const proof = { started: new Date().toISOString(), scope: 'One physical computer, isolated Chrome contexts, canvas/tone capture only; no real camera/microphone, physical speaker or Wi-Fi claim',
     maximum, nativeRequired: native, browserProcesses, profileOnly, onsetOnly, scaleOnset, fidelity,
@@ -247,11 +247,17 @@ test(scenario, { timeout: scaleOnset ? 120000 : profileOnly ? maximum === 6 ? 60
     if (!denied) proof.contextOwners.push(owner);
     await context.addInitScript(({ index, onsetOnly, fidelity }) => {
       const wire = window.__kingrtWire = { binary: 0, iibin: 0, invalid: 0, inspectionErrors: 0, kinds: {}, protectedAudio: 0, protectedVideo: 0,
-        protectedChat: 0, unprotectedPayloads: 0, decoderBackends: {}, keySignals: {}, headSent: {}, headReceived: {}, forbiddenHead: 0, nativeCodecCalls: 0, syntheticCaptureCalls: 0, inspectUntil: 0 };
-      for (const name of ['VideoEncoder', 'VideoDecoder', 'AudioEncoder', 'AudioDecoder']) Object.defineProperty(window, name, { configurable: true, value: class {
+        protectedChat: 0, unprotectedPayloads: 0, decoderBackends: {}, keySignals: {}, headSent: {}, headReceived: {}, forbiddenHead: 0, nativeCodecCalls: 0, nativeAudioCodecCalls: 0, syntheticCaptureCalls: 0, inspectUntil: 0 };
+      for (const name of ['VideoEncoder', 'VideoDecoder']) Object.defineProperty(window, name, { configurable: true, value: class {
         constructor() { wire.nativeCodecCalls++; throw Error(`Browser ${name} is forbidden in original KingRT acceptance`); }
         static isConfigSupported() { wire.nativeCodecCalls++; throw Error(`Browser ${name} probing is forbidden`); }
       } });
+      for (const name of ['AudioEncoder', 'AudioDecoder']) {
+        const Native = window[name];
+        Object.defineProperty(window, name, { configurable: true, value: class extends Native {
+          constructor(...args) { super(...args); wire.nativeAudioCodecCalls++; }
+        } });
+      }
       const NativeSocket = window.WebSocket, sendControl = NativeSocket.prototype.send;
       NativeSocket.prototype.send = function (data) {
         try {
@@ -349,7 +355,7 @@ test(scenario, { timeout: scaleOnset ? 120000 : profileOnly ? maximum === 6 ? 60
         if (packet.index === 0 && packet.kind !== KIND.CONTROL) {
           if (String.fromCharCode(...packet.payload.subarray(0, 4)) !== 'KPMF') wire.unprotectedPayloads++;
           else {
-            if (packet.kind === KIND.AUDIO) wire.protectedAudio++;
+            if ((packet.kind === KIND.AUDIO || packet.kind === KIND.OPUS)) wire.protectedAudio++;
             if (packet.kind === KIND.WLVC) wire.protectedVideo++;
             if (packet.kind === KIND.CHAT) wire.protectedChat++;
           }
@@ -410,7 +416,7 @@ test(scenario, { timeout: scaleOnset ? 120000 : profileOnly ? maximum === 6 ? 60
       await delay(300);
       const cleanup = await page.evaluate(() => { const mesh = window.__kingrt.mesh, media = window.__attemptedMedia;
         return { joined: window.__kingrt.joined, media: mesh.media === null, captureStopped: media?.active === false,
-          audioClosed: media?.audioContext?.state === 'closed', encoderClosed: media?.encoder === null, dspClosed: media?.audioProcessor === null,
+          audioClosed: media?.audioContext?.state === 'closed', encoderClosed: media?.encoder === null, audioEncoderClosed: media?.audioEncoder === null,
           connectionStopped: !mesh.wantConnected && !mesh.socket && !mesh.statsTimer && !mesh.reconnectTimer }; });
       assert.equal(cleanup.joined, false); assert.ok(Object.entries(cleanup).filter(([key]) => key !== 'joined').every(([, value]) => value));
       proof.fullRoomCleanup = cleanup; await context.close(); return;
@@ -488,14 +494,14 @@ test(scenario, { timeout: scaleOnset ? 120000 : profileOnly ? maximum === 6 ? 60
     for (const sample of snapshots) {
       assert.ok(!sample.snapshotError, sample.snapshotError);
       assert.equal(sample.diagnostics.protocol.head, 'php'); assert.equal(sample.diagnostics.protocol.data, 'kingrt-iibin');
-      assert.equal(sample.diagnostics.media.codec, 'wlvc'); assert.equal(sample.diagnostics.media.audioCodec, 'king_pcm16');
-      assert.equal(sample.diagnostics.media.audioEncoder.backend, 'king-wlvc-audio-dsp-v1');
+      assert.equal(sample.diagnostics.media.codec, 'wlvc'); assert.equal(sample.diagnostics.media.audioCodec, 'opus');
+      assert.equal(sample.diagnostics.media.audioEncoder.backend, 'browser-opus-webcodecs');
       assert.equal(sample.encoderBackend, 'king-wlvc-wasm-worker');
       assert.equal(sample.encoderBackendObserved, 'king-wlvc-wasm-worker', 'An actual encoded callback must observe the original worker');
       if (!sample.encoderBackendCurrent) assert.ok(sample.encoderReconfiguring, 'An absent current encoder is allowed only during pending reconfiguration');
       assert.ok(sample.decoderBackends.every(value => value === 'king-wlvc-wasm-worker'));
       assert.ok(sample.decoderStates.every(value => value.observed === 'king-wlvc-wasm-worker' && (value.current || value.reconfiguring)));
-      assert.equal(sample.wire.nativeCodecCalls, 0); assert.equal(sample.wire.invalid, 0); assert.equal(sample.wire.inspectionErrors, 0);
+      assert.equal(sample.wire.nativeCodecCalls, 0); assert.ok(sample.wire.nativeAudioCodecCalls >= (participants > 1 ? 2 : 1)); assert.equal(sample.wire.invalid, 0); assert.equal(sample.wire.inspectionErrors, 0);
       if (!onsetOnly) assert.equal(sample.wire.unprotectedPayloads, 0, 'Sampled original media, presence and chat payloads must be protected');
       assert.equal(sample.wire.forbiddenHead, 0); assert.equal(sample.wire.phpWelcome.head, 'php');
       assert.equal(sample.wire.phpWelcome.extension, native); assert.equal(sample.wire.phpWelcome.extensionUsed, native);
@@ -510,7 +516,7 @@ test(scenario, { timeout: scaleOnset ? 120000 : profileOnly ? maximum === 6 ? 60
       for (const audio of sample.diagnostics.media.audio) {
         assert.ok(sample.diagnostics.at - audio.lastCompletedAt < 3000, 'Every original audio origin stays fresh');
         assert.ok(audio.queuedPackets <= 12);
-        assert.ok(audio.level > .001, 'Every received King DSP origin contains real non-silent samples');
+        assert.ok(audio.level > .001, 'Every received Opus origin contains real non-silent samples');
       }
       for (const video of sample.diagnostics.media.video) { assert.ok(sample.diagnostics.at - video.lastDecodedAt < 3000); assert.ok(video.reorderFrames <= 12); }
       for (const peer of sample.diagnostics.peers) assert.ok(sample.diagnostics.at - peer.lastRenderedAt < 3000);

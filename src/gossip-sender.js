@@ -1,9 +1,9 @@
-import { KIND, MAX_PACKET_BYTES } from './packet.js';
+import { KIND, MAX_PACKET_BYTES, isAudioKind } from './packet.js';
 
 const MIB = 1024 * 1024;
 const limits = { ops: 128 * 1024, audio: 128 * 1024, video: 2 * MIB };
 const lifetime = { ops: 2000, audio: 250, video: 1500 };
-const laneFor = kind => kind === KIND.WLVC ? 'video' : kind === KIND.AUDIO ? 'audio' : 'ops';
+const laneFor = kind => kind === KIND.WLVC ? 'video' : isAudioKind(kind) ? 'audio' : 'ops';
 const newer = (a, b) => ((a - b) >>> 0) > 0 && ((a - b) >>> 0) < 0x80000000;
 const frameFields = ['king_media_kind', 'media_generation', 'chunk_count', 'total_bytes', 'timestamp', 'width', 'height', 'sample_rate', 'frame_type', 'codec_id', 'protection_mode'];
 
@@ -98,7 +98,10 @@ export class GossipSender {
       let selected;
       for (const lane of ['ops', 'audio', 'video']) {
         if (this.channel.bufferedAmount >= (lane === 'video' ? 128 * 1024 : 256 * 1024)) continue;
-        selected = [...this.groups].find(([, group]) => group.lane === lane && group.pending.length);
+        for (const entry of this.groups) {
+          const group = entry[1];
+          if (group.lane === lane && group.pending.length) { selected = entry; break; }
+        }
         if (selected) break;
       }
       if (!selected) break;
@@ -112,7 +115,8 @@ export class GossipSender {
       else { this.groups.delete(key); this.groups.set(key, group); }
     }
     if (this.groups.size) {
-      const pending = [...this.groups.values()].some(group => group.pending.length);
+      let pending = false;
+      for (const group of this.groups.values()) if (group.pending.length) { pending = true; break; }
       this.timer = this.schedule(() => { this.timer = null; this.pump(); }, pending ? 25 : 200);
     }
   }

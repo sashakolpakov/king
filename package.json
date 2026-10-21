@@ -19,6 +19,7 @@
   "scripts": {
     "start": "node server/cli.mjs",
     "test:live": "node scripts/live-test.mjs",
+    "test:local": "node scripts/local-call.mjs",
     "test": "node --test test/*.test.mjs desktop/runtime.test.cjs",
     "test:browser": "node --test --test-concurrency=1 test/*.spec.mjs",
     "desktop": "electron desktop/main.cjs",

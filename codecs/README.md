@@ -2,8 +2,8 @@
 
 `native/` contains the original C++ WLVC wavelet, motion, quantization, entropy,
 audio DSP and segmentation sources from `sashakolpakov/king` revision `1c438d82`.
-Their mathematics are unchanged and are now in the calling runtime dependency
-path. `reference/` preserves the original TypeScript transform/Kalman sources.
+Their mathematics are unchanged. WLVC video remains in the calling runtime
+dependency path; the preserved audio DSP has a separate adapter/test suite. `reference/` preserves the original TypeScript transform/Kalman sources.
 
 Video uses the actual native `Encoder` / `Decoder` through WebAssembly, not
 browser VP8 or JPEG. `src/codecs/king-video.js` validates the real WLVC v2 header
@@ -11,10 +11,14 @@ and RLE planes before crossing the native allocation boundary. A bounded worker
 owns one encoder and up to nine remote decoders per browser. Native output is
 copied before the next call can reuse its memory.
 
-Audio uses the actual native `AudioProcessor`: noise gate, RMS compressor and
-limiter. This source processes float PCM; it does not define a compressed audio
-packet codec. The app explicitly transports its processed output as mono 16 kHz
-PCM16 within original King encrypted/IIBIN envelopes.
+The original `AudioProcessor` is a noise gate, RMS compressor and limiter, not
+a compressed audio codec. Generated tones reproduce hard-gate distortion and
+quiet-signal loss. The call path now bypasses that extra DSP and passes unchanged
+48 kHz Float32 capture to the browser Opus engine used by the original RTP path.
+The new WebCodecs adapter sends fixed mono 32 kbit/s, 40 ms raw Opus packets
+through original King encrypted/IIBIN envelopes. It never selects a PCM fallback.
+Native browser quality/latency proof for this update is pending; only offline
+framing, lifetime, ordering and capture integrity checks have passed.
 
 `wlvc.wasm` remains byte-identical to the upstream generated WASM. The matching
 JavaScript glue was regenerated from those same sources with dynamic JavaScript

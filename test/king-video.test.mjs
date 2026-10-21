@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { createKingVideoEncoder, createKingVideoDecoder, parseKingVideoFrame, KING_VIDEO_PROFILE } from '../src/codecs/king-video.js';
+import { createKingVideoEncoder, createKingVideoDecoder, parseKingVideoFrame, parseKingVideoHeader, KING_VIDEO_PROFILE } from '../src/codecs/king-video.js';
 import { loadWlvcModule } from '../src/codecs/wlvc-module.js';
 
 const wasmBinary = new Uint8Array(await readFile(new URL('../codecs/wlvc.wasm', import.meta.url)));
@@ -113,6 +113,56 @@ test('packet dimensions cannot write outside the decoder allocation', async t =>
     moduleLoader: async () => ({ Decoder: class { decode() { calls++; } reset() {} delete() {} } }) });
   t.after(() => decoder.close());
   await assert.rejects(decoder.decode(payload), /decoder allocation/); assert.equal(calls, 0);
+});
+
+test('page metadata preflight keeps strict header bounds while the native boundary rejects hostile RLE', async t => {
+  const encoder = await createKingVideoEncoder({ width: 32, height: 32 }); t.after(() => encoder.close());
+  const { payload } = await encoder.encode(scene(32, 32));
+  assert.deepEqual(parseKingVideoHeader(payload), parseKingVideoFrame(payload));
+  const badRun = payload.slice(); new DataView(badRun.buffer).setUint16(43, 0, true);
+  assert.deepEqual(parseKingVideoHeader(badRun), parseKingVideoHeader(payload), 'header preflight does not walk untrusted RLE data');
+  assert.throws(() => parseKingVideoFrame(badRun), /RLE run/);
+  let calls = 0;
+  const decoder = await createKingVideoDecoder({ width: 32, height: 32, worker: false,
+    moduleLoader: async () => ({ Decoder: class { decode() { calls++; } reset() {} delete() {} } }) });
+  t.after(() => decoder.close());
+  await assert.rejects(decoder.decode(badRun), /RLE run/); assert.equal(calls, 0, 'no malformed RLE crosses the native boundary');
+  for (const change of [
+    view => view.setUint8(4, 1), view => view.setUint8(5, 2), view => view.setUint8(6, 100),
+    view => view.setUint8(7, 5), view => view.setUint16(8, 31, false), view => view.setUint16(24, 32, false),
+    view => view.setUint8(28, 1), view => view.setUint8(31, 255), view => view.setUint32(12, 0xffffffff, false),
+  ]) {
+    const bad = payload.slice(); change(new DataView(bad.buffer)); assert.throws(() => parseKingVideoHeader(bad));
+  }
+  assert.throws(() => parseKingVideoHeader(payload.subarray(0, 32)), /length/);
+});
+
+test('worker clients preflight metadata and leave full RLE validation at their isolated native boundary', async t => {
+  const original = await createKingVideoEncoder({ width: 32, height: 32, worker: false });
+  const { payload } = await original.encode(scene(32, 32)); original.close();
+  const badRun = payload.slice(); new DataView(badRun.buffer).setUint16(43, 0, true);
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'Worker'); let requests = 0, boundaryCalls = 0;
+  class BoundaryWorker {
+    postMessage(message) {
+      if (!message.requestId) return;
+      let result = { backend: 'test-native-boundary' }, error;
+      try {
+        if (message.type === 'decode') { requests++; parseKingVideoFrame(new Uint8Array(message.buffer)); boundaryCalls++; }
+      } catch (failure) { error = { name: failure.name, message: failure.message }; }
+      if (message.type === 'decode') new Uint8Array(message.buffer).fill(0);
+      queueMicrotask(() => this.onmessage?.({ data: { requestId: message.requestId, result, error } }));
+    }
+    terminate() {}
+  }
+  Object.defineProperty(globalThis, 'Worker', { configurable: true, writable: true, value: BoundaryWorker });
+  const decoder = await createKingVideoDecoder({ width: 32, height: 32 });
+  t.after(() => { decoder.close(); if (previous) Object.defineProperty(globalThis, 'Worker', previous); else delete globalThis.Worker; });
+  await assert.rejects(decoder.decode(badRun), /RLE run/);
+  assert.equal(requests, 1, 'valid metadata reaches the worker without a duplicate main-thread RLE scan');
+  assert.equal(boundaryCalls, 0, 'the full boundary preflight blocks native decoding');
+  const badHeader = payload.slice(); badHeader[4] = 1;
+  await assert.rejects(decoder.decode(badHeader), /version/); assert.equal(requests, 1, 'malformed metadata never leaves the page');
+  assert.deepEqual(badRun.subarray(0, 8), payload.subarray(0, 8), 'worker transfer uses an owned copy');
 });
 
 test('a dropped busy frame or malformed frame cannot leave prediction falsely ready', async t => {

@@ -1,6 +1,5 @@
-// Capture mono speech at 16 kHz independently of the hardware's sample rate.
-// Integration over input samples avoids throwing away two out of every three
-// microphone samples on the usual 48 kHz devices.
+// Protocol 3 captures the browser's 48 kHz Float32 audio unchanged for Opus.
+// Older loaded pages retain the original PCM worklet protocol until reloaded.
 class KingCapture extends AudioWorkletProcessor {
   constructor() {
     super();
@@ -21,6 +20,8 @@ class KingCapture extends AudioWorkletProcessor {
       this.protocol = data.protocol ?? this.protocol;
       this.clockEnabled = data.clock ?? this.clockEnabled;
       this.position = 0; this.sum = 0; this.remaining = this.ratio;
+      this.buffer = new ArrayBuffer(this.protocol === 3 ? 1920 * 4 : 1280);
+      this.view = this.protocol === 3 ? new Float32Array(this.buffer) : new DataView(this.buffer);
     };
   }
   process(inputs, outputs) {
@@ -34,6 +35,19 @@ class KingCapture extends AudioWorkletProcessor {
     }
     const input = inputs[0]?.[0];
     if (!this.enabled || !input) return true;
+    if (this.protocol === 3) {
+      if (sampleRate !== 48000) throw new Error('Opus capture requires 48 kHz');
+      for (let offset = 0; offset < input.length;) {
+        const length = Math.min(1920 - this.position, input.length - offset);
+        this.view.set(input.subarray(offset, offset + length), this.position);
+        this.position += length; offset += length;
+        if (this.position === 1920) {
+          this.port.postMessage({ type: 'audio', format: 'float32', sampleRate: 48000, buffer: this.buffer, revision: this.revision }, [this.buffer]);
+          this.buffer = new ArrayBuffer(1920 * 4); this.view = new Float32Array(this.buffer); this.position = 0;
+        }
+      }
+      return true;
+    }
     for (const sample of input) {
       let weight = 1;
       while (weight > 1e-8) {

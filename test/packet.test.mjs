@@ -4,7 +4,7 @@ import { IIBINDecoder, IIBINEncoder, MessageType } from '../src/kingrt/iibin.js'
 import { GOSSIP_IIBIN_ENVELOPE_CONTRACT, GOSSIP_IIBIN_CODEC } from '../src/kingrt/gossip.js';
 import { KingGossipController } from '../src/kingrt/runtime.js';
 import { buildTopology } from '../shared/topology.mjs';
-import { KIND, MAX_PACKET_BYTES, MAX_FRAME_BYTES, CHUNK_BYTES, SeenPackets, FrameAssembler, GossipPacketEncoder, fragmentMessages, fragmentFrame, parsePacket, forwardPacket, validateIibin, encodeGossipMessage } from '../src/packet.js';
+import { KIND, isAudioKind, MAX_PACKET_BYTES, MAX_FRAME_BYTES, CHUNK_BYTES, SeenPackets, FrameAssembler, GossipPacketEncoder, fragmentMessages, fragmentFrame, parsePacket, forwardPacket, validateIibin, encodeGossipMessage } from '../src/packet.js';
 
 const frame = (overrides = {}) => ({ origin: '1', sequence: 7, kind: KIND.WLVC, payload: Uint8Array.from({ length: 18000 }, (_, index) => index % 251), timestamp: 123456, width: 320, height: 192, key: true, ...overrides });
 
@@ -38,6 +38,20 @@ test('maximum protected frame reassembles exactly and every fragment survives or
   assert.throws(() => fragmentFrame(frame({ payload: new Uint8Array(MAX_FRAME_BYTES + 1) })), /limits/);
 });
 
+test('Opus and legacy PCM keep explicit codec identities and independent sample-rate contracts', () => {
+  for (const [kind, codec, rate] of [[KIND.AUDIO, 'king_pcm16', 16000], [KIND.OPUS, 'opus', 48000]]) {
+    assert.equal(isAudioKind(kind), true);
+    // These bytes represent an encrypted envelope, whose framing overhead is
+    // separate from the authenticated inner Opus unit's 4096-byte raw bound.
+    const [message] = fragmentMessages({ origin: '1', sequence: 1, kind, payload: new Uint8Array(4800) });
+    assert.equal(message.track_id, 'audio'); assert.equal(message.codec_id, codec); assert.equal(message.sample_rate, rate);
+    assert.equal(parsePacket(encodeGossipMessage(message)).sampleRate, rate);
+    assert.equal(parsePacket(encodeGossipMessage({ ...message, sample_rate: rate === 48000 ? 16000 : 48000 })), null);
+    assert.equal(parsePacket(encodeGossipMessage({ ...message, codec_id: codec === 'opus' ? 'king_pcm16' : 'opus' })), null);
+  }
+  assert.equal(isAudioKind(KIND.WLVC), false);
+});
+
 test('neighbor serialization reuse preserves original bytes and independent buffer ownership', () => {
   const encoder = new GossipPacketEncoder(), [message] = fragmentMessages(frame());
   const first = encoder.encode(message), expected = encodeGossipMessage(message);
@@ -52,6 +66,30 @@ test('neighbor serialization reuse preserves original bytes and independent buff
   const nested = { ...message, extra: { value: 1 } }; encoder.encode(nested); nested.extra.value = 2;
   assert.deepEqual(encoder.encode(nested), encodeGossipMessage(nested));
   encoder.clear(); assert.equal(encoder.previous, null);
+});
+
+test('reused original encoder remains byte-exact across scratch growth, offset views and mutable payload tails', t => {
+  t.mock.method(Date, 'now', () => 1792570000000);
+  const encoder = new GossipPacketEncoder(), scratch = encoder.encoder, retained = [];
+  for (let index = 0; index < 120; index++) {
+    const input = frame({ sequence: index, timestamp: index % 3 ? 123456 + index : 0,
+      payload: Uint8Array.from({ length: 1 + index * 53 % CHUNK_BYTES }, (_, byte) => (byte + index) % 251) });
+    const [message] = fragmentMessages(input), padded = new Uint8Array(message.protected_frame_bytes.length + 13);
+    padded.set(message.protected_frame_bytes, 13); message.protected_frame_bytes = padded.subarray(13);
+    const expected = encodeGossipMessage(message), actual = encoder.encode(message);
+    assert.deepEqual(actual, expected); assert.equal(encoder.encoder, scratch);
+    if (index % 10 === 0) retained.push({ actual, expected: expected.slice(0) });
+    if (message.timestamp) {
+      assert.deepEqual(encoder.encode({ ...message }), expected);
+      message.protected_frame_bytes[message.protected_frame_bytes.length - 1] ^= 255;
+      assert.deepEqual(encoder.encode(message), encodeGossipMessage(message), 'tail mutations are compared without trusting buffer identity');
+    }
+  }
+  for (const { actual, expected } of retained) assert.deepEqual(actual, expected, 'later scratch reuse cannot overwrite prior outputs');
+  const [message] = fragmentMessages(frame());
+  assert.throws(() => encoder.encode({ ...message, extra: new Uint8Array(MAX_PACKET_BYTES) }), /limits/);
+  assert.deepEqual(encoder.encode(message), encodeGossipMessage(message), 'oversize failure cannot poison the next encoding');
+  encoder.clear(); assert.notEqual(encoder.encoder, scratch); assert.equal(encoder.previous, null);
 });
 
 test('original envelope contract, malformed lengths and trailing bytes are rejected before generic decode', () => {

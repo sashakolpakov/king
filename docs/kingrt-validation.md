@@ -5,9 +5,64 @@ canvas video and tones in isolated, sandboxed Chrome processes, with no physical
 camera or microphone. The separate user-requested interactive call is summarized
 without recording its media.
 
-## Native runtime and security
+## Current audio and CPU changes — browser verification pending
 
-The full Node test suite passed **140/140**, with no failures or skips, including
+The current source replaces the damaging call-path hard gate and 16 kHz PCM
+conversion with fixed native browser Opus: 48 kHz mono, 32 kbit/s, 40 ms packets.
+The original working RTP audio used the browser codec engine. A newer original
+branch also contains 32 kbit/s MediaRecorder Opus, but its gossip carrier is an
+in-memory harness; this change uses a raw-packet WebCodecs adapter over the
+existing authenticated encrypted peer transport. No custom compressed audio
+WASM was found in the audited original refs/history. The audio WASM is DSP;
+MediaPipe audio WASM is a classifier. WLVC video remains compiled original WASM.
+
+Generated-tone evidence in `test-results/audio-quality-audit.json` reproduces
+complete suppression of .005/.01-amplitude signals and 32.94% harmonic distortion
+at .02 through the previous gate. The former 48→16 kHz capture resampler also
+aliases 10 kHz into 6 kHz. New Float32 capture is bit-exact in the worklet fixture.
+Actual Opus distortion, bandwidth, packet timing and audibility remain unverified.
+
+**126/134 offline checks pass**, with no failures or skips, covering original
+WASM, IIBIN, authenticated Opus metadata, cryptographic lifecycle, codec FIFO and
+queue bounds, mute revisions, uint32 ordering, jitter/loss scheduling and test
+harness cleanup. Command and output are in `test-results/audio-cpu-unit.tap`.
+This subset excludes tests requiring local listeners. The attempted generated
+browser test failed before starting: `listen EPERM 127.0.0.1`. The current
+execution policy disables escalation. No replacement live call was opened, and
+no current whole-call CPU or browser quality result is claimed.
+
+Three parallel audits also removed redundant full-frame RLE walks on the page,
+reused original IIBIN serialization scratch without changing bytes/ownership,
+removed repeated sender scans, avoided same-size canvas resets, bounded monitor
+overlap and duplicate stats, and grouped Sputniks into isolated contexts in one
+browser parent. Full hostile-RLE validation remains at the native worker boundary.
+Independent review and focused regressions cover those invariants.
+
+Offline component benchmarks in `test-results/cpu-wrapper-benchmark.json` measured
+median wall time reductions of 75.4% for packet serialization, 63.5% for the sender
+fixture and 99.7% for page header preflight. These are **component workloads**, not
+whole-call CPU reductions. The earlier live resource sample measured two bots
+with the human page closed; it cannot attribute the user's active-call slowdown.
+Summed process RSS also double-counts shared pages.
+
+`test/king-opus.spec.mjs` is prepared for actual generated-tone Opus quality and
+latency. `test/kingrt-browser.spec.mjs` now requires native audio codec use while
+continuing to forbid browser video codecs; its three-peer fidelity mode must run
+again. `npm run test:local` prepares the visible window and two shared-browser
+Sputniks without automatically starting human capture. Ten-peer readiness and a
+new package remain pending.
+
+The original encrypted/IIBIN envelopes remain expensive: the offline ten-member
+calculation in `test-results/audio-wire-cost.json` wraps a representative 160-byte
+Opus packet into 1,550 application bytes. At 25 packets/s and 21 transmissions per
+origin across the normal degree-three flood, average audio upload is 6.51 Mbps
+per client before video/transport overhead. This is not measured browser output
+or a shared-Wi-Fi capacity proof. Reducing raw codec bytes alone does not remove
+protocol/forwarding overhead.
+
+## Prior native runtime and security evidence
+
+Before the current audio/CPU update, the full Node test suite passed **140/140**, with no failures or skips, including
 actual native King sockets, original PHP control handlers, original WLVC WASM,
 original audio DSP, IIBIN interoperability, malformed input bounds and packaging
 runtime gates. `test-results/runtime-proof.json` records source hashes.
@@ -17,7 +72,7 @@ authenticated metadata, tampering, replay, bounded queues, sender-key loss,
 epoch rollback, malformed greetings and the asynchronous membership-key rotation
 barrier. An independent review cleared the final adapter before the browser run.
 
-## Fixed codec validation
+## Prior fixed-video validation
 
 The current path uses the compiled original WLVC at fixed 320×192, quality 60,
 three DWT levels and native keyframe interval eight, scheduled at 12 fps.
@@ -25,7 +80,7 @@ Recovery requests may force keys. Automatic quality, bitrate, spatial and
 frame-rate policies have been removed. No transport compression was added;
 native sources, codec mathematics and WASM are unchanged.
 
-The new codec and native-head one/three-participant checks passed in 18.9 seconds:
+Before the current audio/CPU update, the codec and native-head one/three-participant checks passed in 18.9 seconds:
 
 - Exact generated Sputnik frames sent over a local RTCDataChannel and decoded
   by nine original decoders: minimum 33.37 dB PSNR.
@@ -91,10 +146,10 @@ fixed-profile ten-peer readiness, physical microphone/speaker quality, hidden-ta
 ten physical computers, Wi-Fi capacity, Internet NAT reachability or a sustained
 soak. The real Mac–Windows call remains unverified and held at the user's request.
 
-Audio is 16 kHz mono PCM16 after original King DSP. Fixed quality does not imply
-a fixed encoded bitrate. A normal ten-peer degree-three flood sends 21 copies per origin;
-calculated application audio upload alone is about 11.6 Mbps per client before
-video and network headers. Local success is not a ten-device bandwidth promise.
+The historical audio was 16 kHz mono PCM16 after King DSP. Current source uses
+Opus as described above and still needs actual browser proof. Fixed WLVC quality
+does not imply a fixed encoded bitrate. Local success is not a ten-device
+bandwidth promise.
 
 The native Mac ARM64 PHP/King runtime has executed successfully and depends only
 on macOS system libraries. Linux requires a real target build and execution;

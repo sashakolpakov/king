@@ -1,7 +1,8 @@
 import { GOSSIP_IIBIN_CODEC } from './kingrt/gossip.js';
+import { IIBINDecoder, IIBINEncoder } from './kingrt/iibin.js';
 
 // Original KingRT IIBIN VIDEO_MESSAGE framing, with bounded binary chunks.
-export const KIND = Object.freeze({ AUDIO: 1, PRESENCE: 4, WLVC: 6, CONTROL: 7, CHAT: 8 });
+export const KIND = Object.freeze({ AUDIO: 1, OPUS: 2, PRESENCE: 4, WLVC: 6, CONTROL: 7, CHAT: 8 });
 export const MAX_PACKET_BYTES = 12 * 1024;
 export const MAX_FRAME_BYTES = 512 * 1024;
 export const CHUNK_BYTES = 6 * 1024;
@@ -9,11 +10,11 @@ export const MAX_CHUNKS = Math.ceil(MAX_FRAME_BYTES / CHUNK_BYTES);
 export const DEFAULT_TTL = 6;
 // Ten supervised peers can temporarily form a path after link failures.
 export const MAX_TTL = 9;
-export const isAudioKind = kind => kind === KIND.AUDIO;
+export const isAudioKind = kind => kind === KIND.AUDIO || kind === KIND.OPUS;
 export const isPeerId = value => typeof value === 'string' && /^[1-9][0-9]{0,14}$/.test(value) && Number.isSafeInteger(Number(value));
 const kinds = new Set(Object.values(KIND));
-const tracks = { [KIND.AUDIO]: 'audio', [KIND.WLVC]: 'video', [KIND.PRESENCE]: 'presence', [KIND.CONTROL]: 'security', [KIND.CHAT]: 'chat' };
-const codecs = { [KIND.AUDIO]: 'king_pcm16', [KIND.WLVC]: 'wlvc_wasm', [KIND.PRESENCE]: 'king_presence', [KIND.CONTROL]: 'king_security', [KIND.CHAT]: 'king_chat' };
+const tracks = { [KIND.AUDIO]: 'audio', [KIND.OPUS]: 'audio', [KIND.WLVC]: 'video', [KIND.PRESENCE]: 'presence', [KIND.CONTROL]: 'security', [KIND.CHAT]: 'chat' };
+const codecs = { [KIND.AUDIO]: 'king_pcm16', [KIND.OPUS]: 'opus', [KIND.WLVC]: 'wlvc_wasm', [KIND.PRESENCE]: 'king_presence', [KIND.CONTROL]: 'king_security', [KIND.CHAT]: 'king_chat' };
 const strictUtf8 = new TextDecoder('utf-8', { fatal: true });
 
 // Guard the unchanged upstream generic decoder before it can recurse or allocate
@@ -80,25 +81,51 @@ export function decodeGossipMessage(buffer) {
 
 // Original forwarding sends identical bytes to several neighbors. Retain only
 // the last serialization, validate all fields/bytes, and return an owned copy.
-// The original codec still creates every cache miss and defines the wire format.
-export class GossipPacketEncoder {
-  encode(message) {
-    const keys = Object.keys(message), payload = message.protected_frame_bytes, previous = this.previous;
-    const cacheable = message.timestamp > 0 && payload instanceof Uint8Array &&
-      keys.every(key => key === 'protected_frame_bytes' || message[key] === null || typeof message[key] !== 'object');
-    if (cacheable && previous && keys.length === previous.keys.length &&
-      keys.every((key, index) => key === previous.keys[index] && (key === 'protected_frame_bytes' || message[key] === previous.values[index])) &&
-      payload.length === previous.payload.length && payload.every((byte, index) => byte === previous.payload[index])) {
-      this.hits = (this.hits || 0) + 1; return previous.buffer.slice(0);
-    }
-    const buffer = encodeGossipMessage(message); this.misses = (this.misses || 0) + 1;
-    this.previous = cacheable ? { keys, values: keys.map(key => message[key]), payload: payload.slice(), buffer } : null;
-    return buffer.slice(0);
+// The original IIBIN encoder creates every cache miss; its wrapper defines the
+// wire format and metadata used below.
+let originalEnvelope;
+function originalGossipEnvelope() {
+  if (!originalEnvelope) {
+    // Obtain the unchanged original wrapper's type/metadata from a small,
+    // trusted reference message, instead of inventing another wire contract.
+    const { type, metadata } = new IIBINDecoder(GOSSIP_IIBIN_CODEC.encode({ timestamp: 1 })).decode();
+    originalEnvelope = { type, metadata };
   }
-  clear() { this.previous = null; }
+  return originalEnvelope;
 }
 
-export function fragmentMessages({ origin, sequence, kind, payload, timestamp = 0, width = 0, height = 0, sampleRate = 16000, key = false, ttl = DEFAULT_TTL }) {
+export class GossipPacketEncoder {
+  constructor() { this.encoder = new IIBINEncoder(); }
+
+  encode(message) {
+    const keys = Object.keys(message), payload = message.protected_frame_bytes, previous = this.previous;
+    let cacheable = message.timestamp > 0 && payload instanceof Uint8Array;
+    for (const key of keys) if (key !== 'protected_frame_bytes' && message[key] !== null && typeof message[key] === 'object') { cacheable = false; break; }
+    let matches = Boolean(cacheable && previous && keys.length === previous.keys.length && payload.length === previous.payload.length);
+    if (matches) for (let index = 0; index < keys.length; index++) {
+      const key = keys[index];
+      if (key !== previous.keys[index] || key !== 'protected_frame_bytes' && message[key] !== previous.values[index]) { matches = false; break; }
+    }
+    if (matches) for (let index = 0; index < payload.length; index++) {
+      if (payload[index] !== previous.payload[index]) { matches = false; break; }
+    }
+    if (matches) {
+      this.hits = (this.hits || 0) + 1; return previous.buffer.slice(0);
+    }
+    const { type, metadata } = originalGossipEnvelope();
+    // Original IIBINEncoder.encode() resets its position and returns an owned
+    // slice. Only its private scratch allocation is retained between packets.
+    const buffer = this.encoder.encode({ type, id: String(message?.frame_id || message?.frameId || message?.route_id || ''),
+      timestamp: Number(message?.timestamp || Date.now()), data: message, metadata });
+    if (buffer.byteLength > MAX_PACKET_BYTES) throw new RangeError('IIBIN packet exceeds limits');
+    this.misses = (this.misses || 0) + 1;
+    this.previous = cacheable ? { keys, values: keys.map(key => message[key]), payload: payload.slice(), buffer } : null;
+    return cacheable ? buffer.slice(0) : buffer;
+  }
+  clear() { this.previous = null; this.encoder = new IIBINEncoder(); }
+}
+
+export function fragmentMessages({ origin, sequence, kind, payload, timestamp = 0, width = 0, height = 0, sampleRate = kind === KIND.OPUS ? 48000 : 16000, key = false, ttl = DEFAULT_TTL }) {
   if (!isPeerId(origin) || !kinds.has(kind)) throw new TypeError('Invalid KingRT media origin or kind');
   const data = payload instanceof Uint8Array ? payload : new Uint8Array(payload);
   if (!data.byteLength || data.byteLength > MAX_FRAME_BYTES) throw new RangeError('Media frame exceeds limits');
@@ -130,7 +157,7 @@ export function packetFromMessage(message) {
   if (!(payload instanceof Uint8Array) || payload.length !== Math.min(CHUNK_BYTES, total - index * CHUNK_BYTES)) return null;
   if (!Number.isInteger(message.ttl) || message.ttl < 0 || message.ttl > MAX_TTL || !Number.isFinite(message.timestamp) || message.timestamp < 0) return null;
   const width = message.width, height = message.height, sampleRate = message.sample_rate;
-  if (![width, height, sampleRate].every(Number.isInteger) || width < 0 || height < 0 || width > 320 || height > 192 || sampleRate !== 16000) return null;
+  if (![width, height, sampleRate].every(Number.isInteger) || width < 0 || height < 0 || width > 320 || height > 192 || sampleRate !== (kind === KIND.OPUS ? 48000 : 16000)) return null;
   if (kind === KIND.WLVC ? !width || !height : width || height) return null;
   if (!['keyframe', 'delta'].includes(message.frame_type) || message.protection_mode !== (kind === KIND.CONTROL ? 'key_exchange' : 'protected')) return null;
   const origin = message.publisher_id, frameId = `${origin}:${kind}:${sequence}`;

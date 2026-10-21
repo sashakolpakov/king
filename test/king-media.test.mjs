@@ -34,21 +34,21 @@ function bitmapDom(t, create = async () => ({ close() {} })) {
   globals(t, { ImageData: class { constructor(data, width, height) { Object.assign(this, { data, width, height }); } }, createImageBitmap: create });
 }
 
-test('retired asynchronous audio DSP initialization closes its result without recreating capture', async t => {
+test('retired asynchronous Opus encoder initialization closes its result without recreating capture', async t => {
   const pending = deferred(); let closed = 0, sources = 0;
   class Context {
-    state = 'running'; destination = {};
-    createDynamicsCompressor() { return { threshold: {}, knee: {}, ratio: {}, attack: {}, release: {}, connect() {}, disconnect() {} }; }
+    state = 'running'; destination = {}; sampleRate = 48000;
+    createGain() { return { gain: {}, connect() {}, disconnect() {} }; }
     resume() { return Promise.resolve(); }
     close() { this.state = 'closed'; return Promise.resolve(); }
     createMediaStreamSource() { sources++; throw new Error('Retired capture must not create a source'); }
   }
   globals(t, { AudioContext: Context });
-  const runtime = new MediaRuntime({ codecs: { createAudioProcessor: () => pending.promise } });
+  const runtime = new MediaRuntime({ codecs: { createAudioEncoder: () => pending.promise } });
   runtime.active = true; runtime.stream = { getAudioTracks: () => [{}] };
   const starting = runtime.startAudio(); await runtime.stop();
   pending.resolve({ close() { closed++; } }); await starting;
-  assert.equal(closed, 1); assert.equal(sources, 0); assert.equal(runtime.audioProcessor, null);
+  assert.equal(closed, 1); assert.equal(sources, 0); assert.equal(runtime.audioEncoder, null);
 });
 
 test('startup handles both initialization promises immediately and closes a late encoder after failure', async t => {
@@ -196,4 +196,51 @@ test('a rejected handoff requests a genuine native keyframe at the unchanged cod
     assert.equal(keys.at(-1), true);
     assert.deepEqual(profiles, [{ ...KING_VIDEO_PROFILE }, { ...KING_VIDEO_PROFILE }]);
   } finally { await runtime.stop(); }
+});
+
+test('asynchronous Opus output cannot publish pre-mute capture or escape a stopped session', async t => {
+  const published = [], pending = [];
+  class Context {
+    state = 'running'; sampleRate = 48000; destination = {};
+    audioWorklet = { addModule: async () => {} };
+    createGain() { return { gain: {}, connect() {}, disconnect() {} }; }
+    resume() { return Promise.resolve(); }
+    close() { this.state = 'closed'; return Promise.resolve(); }
+  }
+  class Worklet {
+    port = { postMessage() {}, close() {} }; connect() {} disconnect() {}
+  }
+  globals(t, { AudioContext: Context, AudioWorkletNode: Worklet });
+  let callback;
+  const runtime = new MediaRuntime({ onEncoded: frame => published.push(frame), codecs: {
+    createAudioEncoder: async ({ onPacket }) => {
+      callback = onPacket;
+      return { encode(samples, timestampUs, metadata) { pending.push({ payload: new Uint8Array(160), timestampUs, ...metadata }); }, close() {} };
+    },
+  } });
+  runtime.active = true; runtime.stream = { getAudioTracks: () => [] };
+  await runtime.startAudio(); runtime.setMicrophone(true);
+  runtime.sendAudio(new Float32Array(1920));
+  runtime.setMicrophone(false); runtime.setMicrophone(true);
+  runtime.sendAudio(new Float32Array(1920));
+  callback(pending[0]); callback(pending[1]);
+  assert.equal(published.length, 1); assert.equal(published[0].kind, KIND.OPUS); assert.equal(published[0].sampleRate, 48000);
+  await runtime.stop(); callback(pending[1]);
+  assert.equal(published.length, 1);
+});
+
+test('Opus reaches its stateful decoder in sequence and retired output cannot revive a removed peer', async () => {
+  const accepted = [], outputs = []; let closed = 0;
+  const runtime = new MediaRuntime({ codecs: { createAudioDecoder: ({ onAudio }) => {
+    outputs.push(onAudio);
+    return { decode(packet) { accepted.push(packet.sequence); }, reset() {}, close() { closed++; } };
+  } } });
+  runtime.active = true; runtime.audioContext = { state: 'suspended' };
+  const audio = sequence => ({ origin: '1', kind: KIND.OPUS, sequence, payload: new Uint8Array(160), sampleRate: 48000, timestamp: 100000 + sequence * 40000 });
+  runtime.receiveAudio(audio(2)); runtime.receiveAudio(audio(0)); runtime.receiveAudio(audio(1));
+  const peer = runtime.audioPeers.get('1'); peer.audioReorder.tick(performance.now() + 90);
+  assert.deepEqual(accepted, [0, 1, 2]);
+  runtime.removePeer('1');
+  outputs[0]({ sequence: 0, timestampUs: 100000, samples: new Float32Array(1920), sampleRate: 48000 });
+  assert.equal(closed, 1); assert.equal(runtime.audioPeers.size, 0); assert.equal(runtime.stats.decodedAudio, 0);
 });

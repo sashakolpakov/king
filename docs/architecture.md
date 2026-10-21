@@ -30,14 +30,21 @@ PHP owns the supervised mesh control plane. Electron is the host dashboard.
 
 ## Peer data and codec path
 
-1. Capture runs once per browser. Original C++ `AudioProcessor` processes the
-   resampled audio. Original C++ WLVC encodes RGBA frames in a bounded worker.
+1. Capture runs once per browser. A 48 kHz audio context supplies unchanged
+   Float32 blocks to native browser Opus at fixed 32 kbit/s mono and 40 ms. The
+   browser Opus engine is the audio codec from the original RTP path; this
+   adapter carries its raw packets through encrypted gossip. It does not apply
+   the extra King DSP gate, 16 kHz resampling or output compressor. There is no
+   PCM encoding fallback or codec adaptation. Original C++ WLVC encodes RGBA
+   frames in a bounded worker.
    The fixed profile is 320×192, quality 60, three DWT levels, native keyframe
    interval eight and a 12 fps capture schedule. Recovery can request a keyframe.
    There is no automatic quality/bitrate/frame-rate policy or added compression;
    native codec sources and WASM remain unchanged.
-   WLVC dimensions are DWT/chroma aligned; frames are parsed before native
-   decode to reject incompatible dimensions, modes and malformed RLE runs.
+   WLVC dimensions are DWT/chroma aligned. The page checks bounded header
+   metadata; the isolated worker performs full geometry, mode and RLE validation
+   immediately before native decode. The original IIBIN encoder reuses scratch
+   allocation while retaining byte-exact wire output and owned packet buffers.
 2. Original media-security code creates AES-GCM protected KPMF envelopes. The
    inner payload is original IIBIN with authenticated playback metadata.
    Original X25519/HKDF key exchange goes over directed peer gossip, not the head.
@@ -55,8 +62,10 @@ PHP owns the supervised mesh control plane. Electron is the host dashboard.
    original previous-hop exclusion can differ per fragment. Metadata cannot
    change within a reserved frame. Rejected video waits for a genuine keyframe.
 5. The receiver reassembles, authenticates/decrypts and uses authenticated inner
-   metadata. Original WLVC decodes to canvas; processed PCM enters the bounded
-   audio jitter buffer. Real completion counters exclude concealment. Per-peer
+   metadata. Original WLVC decodes to canvas. Authenticated Opus packets reorder
+   before the stateful native decoder, then enter the bounded playout queue.
+   Accepted-input FIFOs preserve capture timestamps and mute revisions across
+   native clock synthesis; reset/leave invalidate late asynchronous output. Real completion counters exclude concealment. Per-peer
    mute changes local output gain while preserving receive/decode observations.
 
 ## Server and trust boundary
@@ -83,8 +92,9 @@ identity system against a malicious head follows from that design.
 Old Opus/VP8 prototype measurements in `docs/media-audit.md` are historical.
 The earlier native ten-peer run measured delivery and recovery under the removed
 adaptive policy. Its counters did not reveal the visual artifacts reproduced
-from a real call. The fixed profile passes one/three-participant image-fidelity,
-controls and recovery checks; ten-peer validation and rebuilt packaging remain pending.
+from a real call. The preceding fixed profile passed one/three-participant image-fidelity,
+controls and recovery checks. Browser verification of the current audio/CPU
+update, ten-peer validation and rebuilt packaging remain pending.
 [current validation](kingrt-validation.md) records the actual scope.
 Real Mac–Windows calling and ten-device Wi-Fi capacity remain unverified
 and held. Linux head builds still require target-native execution evidence.
