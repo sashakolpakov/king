@@ -20,7 +20,8 @@ const phpResourceSet = new Set(phpResourceFiles);
 const expected = [
   ...['server', 'src', 'public', 'shared'].flatMap(sourceFiles).filter(file => !phpResourceSet.has(file)),
   ...['main.cjs', 'preload.cjs', 'dashboard.html', 'dashboard.css', 'dashboard.js', 'runtime.cjs', 'runtime/lock.json'].map(file => `desktop/${file}`),
-  ...sourceFiles('desktop/assets'), 'codecs/wlvc.js', 'codecs/wlvc.wasm', 'codecs/wlvc-build.json', 'LICENSE',
+  ...sourceFiles('desktop/assets'), 'codecs/wlvc.js', 'codecs/wlvc.wasm', 'codecs/wlvc-build.json',
+  'codecs/audio/king-audio.wasm', 'codecs/audio/king-audio-build.json', 'LICENSE',
 ];
 const git = fs.existsSync(path.join(root, '.kingrt', 'repository.git')) ? path.join(root, 'scripts', 'git') : 'git';
 const revision = spawnSync(git, ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' });

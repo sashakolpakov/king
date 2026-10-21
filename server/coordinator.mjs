@@ -106,7 +106,7 @@ export function createCoordinator(options = {}) {
     let base, relative;
     if (pathname.startsWith('/src/')) { base = resolve(staticRoot, 'src'); relative = pathname.slice(5); }
     else if (pathname.startsWith('/shared/')) { base = resolve(staticRoot, 'shared'); relative = pathname.slice(8); }
-    else if (['/codecs/wlvc.js', '/codecs/wlvc.wasm'].includes(pathname)) { base = resolve(staticRoot, 'codecs'); relative = pathname.slice(8); }
+    else if (['/codecs/wlvc.js', '/codecs/wlvc.wasm', '/codecs/audio/king-audio.wasm'].includes(pathname)) { base = resolve(staticRoot, 'codecs'); relative = pathname.slice(8); }
     else { base = resolve(staticRoot, 'public'); relative = pathname === '/' ? 'index.html' : pathname.slice(1); }
     const path = resolve(base, relative);
     if (!path.startsWith(base + sep) || relative.split('/').some(part => part.startsWith('.')) || pathname.includes('\\') || pathname.includes('\0')) return json(res, 404, { error: 'Not found' });

@@ -18,6 +18,7 @@ test('call and connection-test browser module graphs contain no missing local im
   }
   await visit(new URL('../src/app.js', import.meta.url));
   await visit(new URL('../src/connection-test.js', import.meta.url));
+  await visit(new URL('../src/audio-codec-lab.js', import.meta.url));
   assert.ok(visited.has(new URL('../src/gossip-sender.js', import.meta.url).href));
   assert.ok(visited.has(new URL('../codecs/wlvc.wasm', import.meta.url).href));
 });

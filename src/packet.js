@@ -2,7 +2,7 @@ import { GOSSIP_IIBIN_CODEC } from './kingrt/gossip.js';
 import { IIBINDecoder, IIBINEncoder } from './kingrt/iibin.js';
 
 // Original KingRT IIBIN VIDEO_MESSAGE framing, with bounded binary chunks.
-export const KIND = Object.freeze({ AUDIO: 1, OPUS: 2, PRESENCE: 4, WLVC: 6, CONTROL: 7, CHAT: 8 });
+export const KIND = Object.freeze({ AUDIO: 1, OPUS: 2, KWA1: 3, PRESENCE: 4, WLVC: 6, CONTROL: 7, CHAT: 8 });
 export const MAX_PACKET_BYTES = 12 * 1024;
 export const MAX_FRAME_BYTES = 512 * 1024;
 export const CHUNK_BYTES = 6 * 1024;
@@ -10,11 +10,11 @@ export const MAX_CHUNKS = Math.ceil(MAX_FRAME_BYTES / CHUNK_BYTES);
 export const DEFAULT_TTL = 6;
 // Ten supervised peers can temporarily form a path after link failures.
 export const MAX_TTL = 9;
-export const isAudioKind = kind => kind === KIND.AUDIO || kind === KIND.OPUS;
+export const isAudioKind = kind => kind === KIND.AUDIO || kind === KIND.OPUS || kind === KIND.KWA1;
 export const isPeerId = value => typeof value === 'string' && /^[1-9][0-9]{0,14}$/.test(value) && Number.isSafeInteger(Number(value));
 const kinds = new Set(Object.values(KIND));
-const tracks = { [KIND.AUDIO]: 'audio', [KIND.OPUS]: 'audio', [KIND.WLVC]: 'video', [KIND.PRESENCE]: 'presence', [KIND.CONTROL]: 'security', [KIND.CHAT]: 'chat' };
-const codecs = { [KIND.AUDIO]: 'king_pcm16', [KIND.OPUS]: 'opus', [KIND.WLVC]: 'wlvc_wasm', [KIND.PRESENCE]: 'king_presence', [KIND.CONTROL]: 'king_security', [KIND.CHAT]: 'king_chat' };
+const tracks = { [KIND.AUDIO]: 'audio', [KIND.OPUS]: 'audio', [KIND.KWA1]: 'audio', [KIND.WLVC]: 'video', [KIND.PRESENCE]: 'presence', [KIND.CONTROL]: 'security', [KIND.CHAT]: 'chat' };
+const codecs = { [KIND.AUDIO]: 'king_pcm16', [KIND.OPUS]: 'opus', [KIND.KWA1]: 'king_kwa1', [KIND.WLVC]: 'wlvc_wasm', [KIND.PRESENCE]: 'king_presence', [KIND.CONTROL]: 'king_security', [KIND.CHAT]: 'king_chat' };
 const strictUtf8 = new TextDecoder('utf-8', { fatal: true });
 
 // Guard the unchanged upstream generic decoder before it can recurse or allocate
@@ -125,7 +125,7 @@ export class GossipPacketEncoder {
   clear() { this.previous = null; this.encoder = new IIBINEncoder(); }
 }
 
-export function fragmentMessages({ origin, sequence, kind, payload, timestamp = 0, width = 0, height = 0, sampleRate = kind === KIND.OPUS ? 48000 : 16000, key = false, ttl = DEFAULT_TTL }) {
+export function fragmentMessages({ origin, sequence, kind, payload, timestamp = 0, width = 0, height = 0, sampleRate = isAudioKind(kind) && kind !== KIND.AUDIO ? 48000 : 16000, key = false, ttl = DEFAULT_TTL }) {
   if (!isPeerId(origin) || !kinds.has(kind)) throw new TypeError('Invalid KingRT media origin or kind');
   const data = payload instanceof Uint8Array ? payload : new Uint8Array(payload);
   if (!data.byteLength || data.byteLength > MAX_FRAME_BYTES) throw new RangeError('Media frame exceeds limits');
@@ -157,7 +157,7 @@ export function packetFromMessage(message) {
   if (!(payload instanceof Uint8Array) || payload.length !== Math.min(CHUNK_BYTES, total - index * CHUNK_BYTES)) return null;
   if (!Number.isInteger(message.ttl) || message.ttl < 0 || message.ttl > MAX_TTL || !Number.isFinite(message.timestamp) || message.timestamp < 0) return null;
   const width = message.width, height = message.height, sampleRate = message.sample_rate;
-  if (![width, height, sampleRate].every(Number.isInteger) || width < 0 || height < 0 || width > 320 || height > 192 || sampleRate !== (kind === KIND.OPUS ? 48000 : 16000)) return null;
+  if (![width, height, sampleRate].every(Number.isInteger) || width < 0 || height < 0 || width > 320 || height > 192 || sampleRate !== (isAudioKind(kind) && kind !== KIND.AUDIO ? 48000 : 16000)) return null;
   if (kind === KIND.WLVC ? !width || !height : width || height) return null;
   if (!['keyframe', 'delta'].includes(message.frame_type) || message.protection_mode !== (kind === KIND.CONTROL ? 'key_exchange' : 'protected')) return null;
   const origin = message.publisher_id, frameId = `${origin}:${kind}:${sequence}`;

@@ -5,6 +5,13 @@ canvas video and tones in isolated, sandboxed Chrome processes, with no physical
 camera or microphone. The separate user-requested interactive call is summarized
 without recording its media.
 
+## King-owned audio prototype
+
+KWA1 is now implemented and has a separate generated listening lab. The full
+network-free subset passes **157/157**. Its offline codec/encryption/controller
+checks do not establish live-call readiness. See [prototype measurements](king-audio-prototype.md)
+and the [WLVC wavelet audit](wlvc-wavelet-audit.md). The call still defaults to Opus.
+
 ## Current audio and CPU changes — browser verification pending
 
 The current source replaces the damaging call-path hard gate and 16 kHz PCM

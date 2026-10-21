@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>KingRT audio comparison</title>
+  <link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/audio-codec-lab.css">
+  <script type="module" src="/src/audio-codec-lab.js"></script>
+</head>
+<body>
+  <header><a class="brand" href="/"><span class="crown">♛</span>King<span>RT</span></a><span class="head-status">Audio prototype</span></header>
+  <main class="audio-lab">
+    <p class="eyebrow">LISTEN AND COMPARE</p>
+    <h1>King audio.</h1>
+    <p>Compare a generated signal with the King wavelet codec. This page uses generated audio only and never requests your microphone or camera.</p>
+    <div class="lab-fields">
+      <label for="signal">Test sound<select id="signal"><option value="voice">Synthetic voiced sound</option><option value="quiet">Quiet 500 Hz tone</option><option value="high">10 kHz tone</option><option value="chord">Musical chord</option><option value="transient">Short transients</option></select></label>
+      <label for="precision">Precision<select id="precision"><option value="7">7 bits</option><option value="9" selected>9 bits</option><option value="11">11 bits</option><option value="13">13 bits</option></select></label>
+    </div>
+    <p class="lab-note">Higher precision uses more data. Output starts at a reduced volume.</p>
+    <div class="lab-actions">
+      <button class="primary" id="prepare">Prepare comparison</button>
+      <button class="subtle" id="play-original" disabled>Play original</button>
+      <button class="subtle" id="play-king" disabled>Play King codec</button>
+      <button class="subtle" id="stop">Stop</button>
+    </div>
+    <p id="status" role="status" aria-live="polite">Choose a sound, then prepare the comparison.</p>
+    <p id="error" class="error" role="alert"></p>
+    <pre id="metrics" hidden></pre>
+    <p class="lab-note">This checks the local codec. It does not test network loss, gossip forwarding, speaker quality or ten-participant load. The call’s audio setting is unchanged.</p>
+  </main>
+</body>
+</html>

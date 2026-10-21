@@ -1,0 +1,26 @@
+{
+  "format": "KWA1",
+  "prototype": true,
+  "compiler": "emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) 5.0.7-git",
+  "flags": [
+    "-O3",
+    "-std=c11",
+    "-ffp-contract=off",
+    "--no-entry",
+    "-sSTANDALONE_WASM=1",
+    "-sFILESYSTEM=0",
+    "-sALLOW_MEMORY_GROWTH=0",
+    "-sINITIAL_MEMORY=131072",
+    "-sSTACK_SIZE=32768",
+    "-sMALLOC=none",
+    "-sEXPORTED_FUNCTIONS=[\"_kwa_input_pointer\",\"_kwa_packet_pointer\",\"_kwa_decoded_pointer\",\"_kwa_encode\",\"_kwa_decode\"]"
+  ],
+  "sources": {
+    "codecs/audio/native/king_audio.c": "e7475ece9dd5d28aa8363974d7b5e9f6471c98cd38dafdbfd18256106e835135"
+  },
+  "outputs": {
+    "king-audio.wasm": "0eb4f523a800414b550c2a10be1db2a5eb09596c12b58096ffe84a874487cec3"
+  },
+  "memoryBytes": 131072,
+  "change": "New King Wavelet Audio prototype: CDF 5/3 lifting, reconstruction-weighted scalar quantization, bounded Rice and zero-run coding. No upstream WLVC sources changed."
+}

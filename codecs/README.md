@@ -50,3 +50,10 @@ fixed-profile ten-peer capacity. See [validation](../docs/kingrt-validation.md).
 Tests exercise the shipped WASM, actual moving frames, pixel quality, native
 state reset, key/delta metadata, owned outputs, malformed inputs and lifecycle.
 There is no silent replacement codec when load, ABI or decoding fails.
+
+The separate [King Wavelet Audio prototype](audio/native/README.md) now has its own
+C encoder/decoder, KWA1 bitstream and standalone WASM. It uses CDF 5/3 lifting
+with audio-specific normalization rather than copying the video quantizer. It
+remains outside the default call path; [measured bitrate and fidelity](../docs/king-audio-prototype.md)
+record its present limits. The [WLVC audit](../docs/wlvc-wavelet-audit.md) documents
+verified native Haar arithmetic and broken inactive TypeScript references.

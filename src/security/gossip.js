@@ -4,7 +4,7 @@ import { IIBINDecoder, IIBINEncoder, MessageType } from '../kingrt/iibin.js';
 import { KIND, MAX_FRAME_BYTES } from '../packet.js';
 import { createMediaSecuritySession, decodeProtectedFrameEnvelope } from './session.js';
 
-const tracks = new Map([[KIND.AUDIO, 'audio'], [KIND.OPUS, 'audio'], [KIND.WLVC, 'video'], [KIND.PRESENCE, 'presence'], [KIND.CHAT, 'chat']]);
+const tracks = new Map([[KIND.AUDIO, 'audio'], [KIND.OPUS, 'audio'], [KIND.KWA1, 'audio'], [KIND.WLVC, 'video'], [KIND.PRESENCE, 'presence'], [KIND.CHAT, 'chat']]);
 const messageTypes = { audio: MessageType.VOICE_MESSAGE, video: MessageType.VIDEO_MESSAGE, presence: MessageType.USER_PRESENCE, chat: MessageType.TEXT_MESSAGE };
 const innerFields = new Set(['origin', 'kind', 'sequence', 'timestamp', 'width', 'height', 'sampleRate', 'key', 'payload']);
 const codecForKind = kind => kind === KIND.WLVC ? 'wlvc_wasm' : 'wlvc_unknown';
@@ -45,11 +45,11 @@ function validateInner(value, ownId) {
   if (typeof value.origin !== 'string' || numericId(value.origin) !== ownId) throw failure('authenticated_origin_mismatch');
   const track = trackFor(value.kind);
   if (!Number.isInteger(value.sequence) || value.sequence < 0 || value.sequence > 0xffffffff || !validTimestamp(value.timestamp)) throw failure('invalid_authenticated_timing');
-  if (typeof value.key !== 'boolean' || value.sampleRate !== (value.kind === KIND.OPUS ? 48000 : 16000) || !(value.payload instanceof Uint8Array) || !value.payload.length || value.payload.length > MAX_FRAME_BYTES) throw failure('invalid_authenticated_frame');
+  if (typeof value.key !== 'boolean' || value.sampleRate !== ((value.kind === KIND.OPUS || value.kind === KIND.KWA1) ? 48000 : 16000) || !(value.payload instanceof Uint8Array) || !value.payload.length || value.payload.length > MAX_FRAME_BYTES) throw failure('invalid_authenticated_frame');
   if (track === 'video') {
     if (!Number.isInteger(value.width) || !Number.isInteger(value.height) || value.width < 1 || value.height < 1 || value.width > 320 || value.height > 192) throw failure('invalid_authenticated_dimensions');
   } else if (value.width !== 0 || value.height !== 0 || value.key) throw failure('invalid_authenticated_dimensions');
-  if (track === 'audio' && (value.kind === KIND.OPUS ? value.payload.length > 4096 : value.payload.length !== 1280)) throw failure('invalid_authenticated_audio');
+  if (track === 'audio' && ((value.kind === KIND.OPUS || value.kind === KIND.KWA1) ? value.payload.length > 4096 : value.payload.length !== 1280)) throw failure('invalid_authenticated_audio');
   if ((track === 'presence' || track === 'chat') && value.payload.length > 4096) throw failure('invalid_authenticated_control');
   return track;
 }

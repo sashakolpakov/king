@@ -34,7 +34,7 @@ matched generated Sputnik images at a minimum 33.05 dB PSNR, with at least
 11.66 rendered fps and 24.987 real audio blocks/s. Controls and recovery passed.
 The user's restarted three-participant call was reported clear. Fixed-profile
 ten-peer readiness and a replacement Mac package remain pending.
-The current audio/CPU update passes 134 offline checks, but has no new browser
+The current audio/CPU update passes 157 offline checks, but has no new browser
 quality or CPU result: local listeners are blocked in this execution environment.
 See [validation details](kingrt-validation.md).
 

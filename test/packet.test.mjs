@@ -38,8 +38,8 @@ test('maximum protected frame reassembles exactly and every fragment survives or
   assert.throws(() => fragmentFrame(frame({ payload: new Uint8Array(MAX_FRAME_BYTES + 1) })), /limits/);
 });
 
-test('Opus and legacy PCM keep explicit codec identities and independent sample-rate contracts', () => {
-  for (const [kind, codec, rate] of [[KIND.AUDIO, 'king_pcm16', 16000], [KIND.OPUS, 'opus', 48000]]) {
+test('Audio formats keep explicit codec identities and independent sample-rate contracts', () => {
+  for (const [kind, codec, rate] of [[KIND.AUDIO, 'king_pcm16', 16000], [KIND.OPUS, 'opus', 48000], [KIND.KWA1, 'king_kwa1', 48000]]) {
     assert.equal(isAudioKind(kind), true);
     // These bytes represent an encrypted envelope, whose framing overhead is
     // separate from the authenticated inner Opus unit's 4096-byte raw bound.

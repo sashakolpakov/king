@@ -18,7 +18,7 @@ chat and media-key exchange travel through assigned browser neighbors. Neither
 Node nor PHP forwards those data-plane messages. There is no SFU, media store,
 server fanout, cloud control fleet or required external messaging service.
 
-**Current audio/CPU update:** 134 offline runtime checks pass. The call path now
+**Current audio/CPU update:** 157 offline runtime checks pass. The call path now
 uses fixed 48 kHz mono Opus, preserving Float32 capture without the extra hard
 gate, 16 kHz resampling or output compressor. Repeated video validation,
 serialization allocations, canvas resets and monitoring work have been reduced;
@@ -32,6 +32,17 @@ That run predates the current audio/CPU changes. Earlier ten-peer delivery
 counters used a removed quality policy and do not establish current ten-peer
 readiness. The existing Mac ZIP is superseded. See
 [validation scope and limits](docs/kingrt-validation.md).
+
+## King audio prototype
+
+A genuine King-owned wavelet audio codec now ships as `codecs/audio/king-audio.wasm`.
+KWA1 uses 1-D CDF 5/3 lifting, audio-specific quantization and bounded Rice coding.
+It is separate from the call's Opus default. The generated tests show high fidelity
+and small fixed heaps, but bitrate is substantially higher than Opus; ten-person
+readiness is not established. Run `npm run test:audio` and see
+[measurements and the listening lab](docs/king-audio-prototype.md).
+The [WLVC wavelet audit](docs/wlvc-wavelet-audit.md) confirms the shipped native
+Haar arithmetic and identifies defects in the inactive TypeScript references.
 
 ## Run from source
 
