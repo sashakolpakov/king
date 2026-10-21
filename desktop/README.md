@@ -2,16 +2,18 @@
 
 The release layout includes the browser assets, original WLVC WASM, Electron's Node runtime, a private PHP CLI with sodium, the original native King extension and a host dashboard. PHP scripts and native binaries live outside ASAR so the real PHP process can read and execute them. Packaged startup requires the checksum-sealed native runtime; it cannot fall back to PHP streams or a PHP installation on `PATH`.
 
-Version 0.3.0 installers have not yet been built or accepted. The previous installers use the superseded browser codec implementation and are archived under `dist/legacy-browser-codecs/`; they do not contain the restored PHP/King stack. Current build and verification status is recorded in `test-results/packaging-proof.json`. A prepared Mac ARM64 native runtime is being tested. Windows remains blocked on an actual native King port and a complete app-local PHP/VC runtime; the upstream extension uses POSIX calls and has no `config.w32`. Linux and Intel Mac native builds require their target runners.
+The Mac ARM64 0.3.0 ZIP is built from source commit `eafbf4a907359339c42dbb3310d9f388575e019b`. Its strict app signature, bundled native runtime, hidden host startup/shutdown, settings recovery, certificate persistence and extracted installer hashes pass on this Mac. The ZIP is 133,941,120 bytes; `dist/SHA256SUMS-darwin-arm64.txt` records its checksum. Proofs are `test-results/packaging-proof.json` and `test-results/desktop-packaged-smoke.json`. This does not establish clean-machine installation, publisher trust or notarization. The unattended smoke session had no system clipboard; invite generation passed.
+
+The previous installers use the superseded browser codec implementation and are archived under `dist/legacy-browser-codecs/`; they do not contain the restored PHP/King stack. Windows remains blocked on an actual native King port and a complete app-local PHP/VC runtime; the upstream extension uses POSIX calls and has no `config.w32`. Linux and Intel Mac native builds require their target runners and have not been built or executed for 0.3.0.
 
 ## Install and host
 
 | System | Package | Installation |
 | --- | --- | --- |
-| Windows | `KingRT-<version>-win-<arch>.exe` | Run the setup wizard. It offers a per-user install, installation directory and shortcuts. |
-| macOS | `.dmg` or `.zip` | Open the disk image and drag KingRT into Applications. For ZIP, extract it and move `KingRT.app` into Applications. |
-| Linux | `KingRT-<version>-linux-<arch>.AppImage` | Make it executable, then run it. AppImage may require your distribution's FUSE compatibility package. |
-| Debian / Ubuntu | `KingRT-<version>-linux-<arch>.deb` | Install using your software manager or `sudo apt install ./KingRT-*.deb`. |
+| macOS Apple silicon | `KingRT-0.3.0-mac-arm64.zip` | Extract the ZIP and move `KingRT.app` into Applications. |
+| macOS Intel | Not built for 0.3.0 | Requires a native x64 runtime and execution check. |
+| Windows | Blocked for 0.3.0 | Requires a real native King port and verified runtime before NSIS packaging. |
+| Linux / Debian / Ubuntu | Not built for 0.3.0 | AppImage and DEB targets require a native build, ABI/dependency audit and execution check. |
 
 Choose `arm64` for Apple silicon and ARM computers; choose `x64` (also called `amd64` or `x86_64` in Linux package names) for Intel / AMD computers. Open KingRT and select **Open my call in browser**. Set a room name, then copy an invite for guests on the same network. Keep the host window open; closing it stops the coordinator. Allow the application through the firewall on your trusted private network.
 
