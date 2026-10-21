@@ -2,7 +2,9 @@
 
 The release layout includes the browser assets, original WLVC WASM, Electron's Node runtime, a private PHP CLI with sodium, the original native King extension and a host dashboard. PHP scripts and native binaries live outside ASAR so the real PHP process can read and execute them. Packaged startup requires the checksum-sealed native runtime; it cannot fall back to PHP streams or a PHP installation on `PATH`.
 
-The Mac ARM64 0.3.0 ZIP is built from source commit `eafbf4a907359339c42dbb3310d9f388575e019b`. Its strict app signature, bundled native runtime, hidden host startup/shutdown, settings recovery, certificate persistence and extracted installer hashes pass on this Mac. The ZIP is 133,941,120 bytes; `dist/SHA256SUMS-darwin-arm64.txt` records its checksum. Proofs are `test-results/packaging-proof.json` and `test-results/desktop-packaged-smoke.json`. This does not establish clean-machine installation, publisher trust or notarization. The unattended smoke session had no system clipboard; invite generation passed.
+The existing Mac ARM64 0.3.0 ZIP from commit `eafbf4a907359339c42dbb3310d9f388575e019b` is superseded. It contains the former adaptive quality policy, which produced severe visual artifacts in the real-call replay. Its earlier native startup, signature and installer-integrity checks do not validate the requested fixed ancient-codec path. Current packaging is on hold until that path and its visual quality are checked, then rebuilt. Status is recorded in `test-results/packaging-proof.json`; historical checks are preserved in `test-results/superseded-adaptive-quality/`.
+
+The replacement source uses fixed compiled WLVC 320×192, quality 60, three DWT levels, native keyframe interval eight and a 12 fps schedule. Automatic quality/bitrate/frame-rate policy is removed; no transport compression was added. Native codec sources and WASM are unchanged. New one/three-participant fidelity checks passed across all six app paths (minimum 33.05 dB PSNR, 11.66 rendered fps and 24.987 real audio blocks/s), including controls and recovery. No fixed-profile ten-peer result or rebuilt package is claimed.
 
 The previous installers use the superseded browser codec implementation and are archived under `dist/legacy-browser-codecs/`; they do not contain the restored PHP/King stack. Windows remains blocked on an actual native King port and a complete app-local PHP/VC runtime; the upstream extension uses POSIX calls and has no `config.w32`. Linux and Intel Mac native builds require their target runners and have not been built or executed for 0.3.0.
 
@@ -10,7 +12,7 @@ The previous installers use the superseded browser codec implementation and are 
 
 | System | Package | Installation |
 | --- | --- | --- |
-| macOS Apple silicon | `KingRT-0.3.0-mac-arm64.zip` | Extract the ZIP and move `KingRT.app` into Applications. |
+| macOS Apple silicon | Existing ZIP superseded | Await fixed-codec validation and a rebuilt package. |
 | macOS Intel | Not built for 0.3.0 | Requires a native x64 runtime and execution check. |
 | Windows | Blocked for 0.3.0 | Requires a real native King port and verified runtime before NSIS packaging. |
 | Linux / Debian / Ubuntu | Not built for 0.3.0 | AppImage and DEB targets require a native build, ABI/dependency audit and execution check. |

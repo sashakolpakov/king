@@ -53,7 +53,6 @@ export class MeshClient extends EventTarget {
     this.diagnosticTimes = new Map();
     this.diagnosticCounts = {};
     this.session = 0;
-    this.sendQuality = { videoDropped: 0, audioDropped: 0 };
   }
 
   emit(type, detail) {
@@ -152,18 +151,14 @@ export class MeshClient extends EventTarget {
     return { at: Date.now(), links };
   }
 
-  sampleSendQuality() {
+  sampleTransportStats() {
     if (!this.media) return;
-    const pressure = this.sendQuality;
-    this.sendQuality = { videoDropped: 0, audioDropped: 0 };
-    pressure.maxBufferedAmount = Math.max(0, ...[...this.links.values()].filter(record => record.channel?.readyState === 'open').map(record => record.channel.bufferedAmount + (record.sender?.queuedBytes || 0)));
-    this.media.updateSendPressure(pressure);
-    if (this.qualitySample) return;
+    if (this.transportSample) return;
     const token = { session: this.session, media: this.media };
-    this.qualitySample = token;
+    this.transportSample = token;
     this.getTransportStats().catch(error => {
-      if (this.qualitySample === token) this.diagnostic('quality-sample-error', { reason: error.name || 'stats-unavailable' }, 5000);
-    }).finally(() => { if (this.qualitySample === token) this.qualitySample = null; });
+      if (this.transportSample === token) this.diagnostic('transport-sample-error', { reason: error.name || 'stats-unavailable' }, 5000);
+    }).finally(() => { if (this.transportSample === token) this.transportSample = null; });
   }
 
   async join({ url = location.href, room = 'friends', name = 'Guest', stream }) {
@@ -204,7 +199,7 @@ export class MeshClient extends EventTarget {
       this.lastConnectionCheck = Date.now(); this.repairGraceUntil = 0;
       this.statsTimer = setInterval(() => {
         this.assembler.prune(); this.seen.prune();
-        this.media?.checkCaptureHealth(); this.sampleSendQuality(); this.emitStats(); this.checkConnections();
+        this.media?.checkCaptureHealth(); this.sampleTransportStats(); this.emitStats(); this.checkConnections();
       }, 1000);
       this.presenceTimer = setInterval(() => this.publishPresence(), 2000);
       return await new Promise((resolve, reject) => {
@@ -376,7 +371,7 @@ export class MeshClient extends EventTarget {
       for (const record of this.links.values()) record.sender?.removeOrigin(id);
       this.repairTimes.delete(id); this.repairFailures.delete(id); this.renderTimes.delete(id);
     }
-    this.peers = next; this.media?.setRoomSize(next.size + 1); this.emitPeers();
+    this.peers = next; this.emitPeers();
     this.security?.updateParticipants([Number(this.id), ...[...next.keys()].map(Number)]).then(() => this.publishPresence()).catch(error => this.diagnostic('security-membership', { reason: error.message }, 5000));
   }
 
@@ -478,8 +473,6 @@ export class MeshClient extends EventTarget {
       onSent: (bytes, origin) => { this.stats.sentBytes += bytes; if (origin !== this.id) this.stats.forwarded++; },
       onDrop: ({ kind, reason }) => {
         this.stats.dropped++;
-        if (isAudioKind(kind)) this.sendQuality.audioDropped++;
-        else if (kind === KIND.WLVC) this.sendQuality.videoDropped++;
         this.diagnostic('send-drop', { peerId: record.id, reason, kind }, 5000);
       },
     });
@@ -718,7 +711,7 @@ export class MeshClient extends EventTarget {
     this.packetEncoder.clear();
     this.peers.clear(); this.neighbors.clear(); this.seen.clear(); this.assembler.clear(); this.repairTimes.clear(); this.repairFailures.clear(); this.linkGenerations.clear(); this.renderTimes.clear(); this.transportPrevious.clear();
     this.lastConnectionCheck = null; this.repairGraceUntil = 0;
-    this.sendQuality = { videoDropped: 0, audioDropped: 0 }; this.qualitySample = null;
+    this.transportSample = null;
     this.setState('idle', 'Call ended'); this.emitPeers(); this.emitStats();
   }
 }

@@ -28,7 +28,7 @@ const proof = { started: new Date().toISOString(), status: 'waiting', scope: 'On
   room, url: endpoint.href, baselineIds: { human: humanId, seed: seedId }, controls: controlPath,
   requiredOperatorPreflight: 'Verify the real human alone before starting the existing seed; this harness validates the later human-plus-seed roster, not the earlier human-only stage.',
   syntheticAudio: 'Silent generated input through original King DSP/PCM16; no microphone capture or recording',
-  videoTargets: { threeParticipantWLVCFPS: 12, tenParticipantWLVCFPS: 8, reportOnly: true },
+  videoTargets: { threeParticipantWLVCFPS: 12, tenParticipantWLVCFPS: 12, reportOnly: true },
   qualityGates: { realCompletedAudioBuffersPerSecond: 18, decodedVideoFPS: 4, renderedVideoFPS: 4, concealmentCountsAsRealAudio: false },
   stages: [], recovery: {}, pageErrors, sourceChanges: false };
 const record = value => { if (!log.writableEnded) log.write(JSON.stringify({ at: Date.now(), ...value }) + '\n'); };
@@ -155,9 +155,6 @@ function cpuDeltas(start, end) {
       scope: 'Only processes owned by this harness Chrome instance; excludes the human browser, seed Chrome, head, and other applications', lowerBoundIfProcessesExited: exited > 0 };
   });
 }
-function nominalVideoFPS(participants) {
-  return participants >= 7 ? 8 : participants >= 4 ? 10 : 12;
-}
 function receiverDelta(start, end, ids) {
   check(start?.id === end?.id && start?.diagnostics, `Receiver ${end?.id || 'unknown'} changed identity or has no starting snapshot during measurement`);
   const durationSeconds = (end.at - start.at) / 1000;
@@ -171,7 +168,7 @@ function receiverDelta(start, end, ids) {
       decodedFrames: (b?.video?.decoded || 0) - (a?.video?.decoded || 0), renderedFrames: (b?.rendered?.frames || 0) - (a?.rendered?.frames || 0),
       decodedFPS: ((b?.video?.decoded || 0) - (a?.video?.decoded || 0)) / durationSeconds,
       renderedFPS: ((b?.rendered?.frames || 0) - (a?.rendered?.frames || 0)) / durationSeconds,
-      targetFPS: nominalVideoFPS(ids.length, b?.video?.codec), targetFPSBasis: 'Nominal room budget before pressure adaptation; report only',
+      targetFPS: 12, targetFPSBasis: 'Fixed capture cadence; report only',
       lastAudioReceivedAt: b?.audio?.lastReceivedAt ?? null, lastAudioCompletedAt: b?.audio?.lastCompletedAt ?? null, lastRenderedAt: b?.rendered?.lastAt ?? null,
       queuedAudioPackets: b?.audio?.queuedPackets ?? null, playingSources: b?.audio?.playingSources ?? null, queuedVideoFrames: b?.video?.reorderFrames ?? null,
       skippedAudio: (b?.audio?.skipped || 0) - (a?.audio?.skipped || 0), underruns: (b?.audio?.underruns || 0) - (a?.audio?.underruns || 0) };

@@ -396,11 +396,11 @@ test('audio concealment is at most80ms, never fills a long gap, and preserves48k
 });
 
 
-test('quality sampling bounds getStats overlap and ignores a retired media session', async () => {
+test('transport sampling bounds getStats overlap and ignores a retired media session', async () => {
   const mesh = new MeshClient(); let finish, calls = 0;
   const firstMedia = new MediaRuntime(); mesh.media = firstMedia;
   mesh.links.set(origin, { closed: false, pc: { connectionState: 'connected', getStats() { calls++; return new Promise(resolve => { finish = resolve; }); } }, channel: { readyState: 'open', bufferedAmount: 0 } });
-  mesh.sampleSendQuality(); mesh.sampleSendQuality();
+  mesh.sampleTransportStats(); mesh.sampleTransportStats();
   assert.equal(calls, 1, 'only one bounded sampling batch is in flight');
   const secondMedia = new MediaRuntime(); mesh.media = secondMedia; mesh.session++;
   finish(new Map([
@@ -408,5 +408,5 @@ test('quality sampling bounds getStats overlap and ignores a retired media sessi
   ]));
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(firstMedia.networkRttMs, 0); assert.equal(secondMedia.networkRttMs, 0, 'stale async metadata cannot tune a new media session');
-  assert.equal(mesh.qualitySample, null);
+  assert.equal(mesh.transportSample, null);
 });

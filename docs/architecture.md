@@ -32,6 +32,10 @@ PHP owns the supervised mesh control plane. Electron is the host dashboard.
 
 1. Capture runs once per browser. Original C++ `AudioProcessor` processes the
    resampled audio. Original C++ WLVC encodes RGBA frames in a bounded worker.
+   The fixed profile is 320×192, quality 60, three DWT levels, native keyframe
+   interval eight and a 12 fps capture schedule. Recovery can request a keyframe.
+   There is no automatic quality/bitrate/frame-rate policy or added compression;
+   native codec sources and WASM remain unchanged.
    WLVC dimensions are DWT/chroma aligned; frames are parsed before native
    decode to reject incompatible dimensions, modes and malformed RLE runs.
 2. Original media-security code creates AES-GCM protected KPMF envelopes. The
@@ -77,7 +81,10 @@ head from media keys in normal operation; no claim of an independently verified
 identity system against a malicious head follows from that design.
 
 Old Opus/VP8 prototype measurements in `docs/media-audit.md` are historical.
-The restored native head and original codec path pass local ten-peer delivery
-and recovery; [current validation](kingrt-validation.md) records the actual
-scope. Real Mac–Windows calling and ten-device Wi-Fi capacity remain unverified
+The earlier native ten-peer run measured delivery and recovery under the removed
+adaptive policy. Its counters did not reveal the visual artifacts reproduced
+from a real call. The fixed profile passes one/three-participant image-fidelity,
+controls and recovery checks; ten-peer validation and rebuilt packaging remain pending.
+[current validation](kingrt-validation.md) records the actual scope.
+Real Mac–Windows calling and ten-device Wi-Fi capacity remain unverified
 and held. Linux head builds still require target-native execution evidence.

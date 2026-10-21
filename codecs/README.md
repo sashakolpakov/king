@@ -30,7 +30,18 @@ The original codec's current implemented frame mode is Haar/YUV/RLE. Advanced
 constructor enum values alone do not establish implementations of other modes.
 The wrapper rejects unsupported modes, malformed runs, unaligned dimensions,
 quality 100's zero quantization step and delta frames without a valid reference.
-The calling profile is 320×192, not the misaligned 320×180 prototype geometry.
+The calling profile is fixed at 320×192, quality 60, three DWT levels and native
+keyframe interval eight, with a 12 fps capture schedule. Recovery requests can
+force a keyframe. There is no automatic quality, bitrate, spatial or frame-rate
+policy and no added transport compression. The native implementation and WASM
+are unchanged. The former adaptive policy is removed after a real-call replay
+reproduced severe artifacts at quality one; its ten-peer delivery counters do
+not validate the fixed profile's image fidelity or capacity.
+
+New fixed-profile image comparisons passed: minimum 33.37 dB PSNR over a local
+RTCDataChannel with nine decoders, and 33.05 dB across all six native-head
+three-participant app paths. These generated-source checks do not establish
+fixed-profile ten-peer capacity. See [validation](../docs/kingrt-validation.md).
 
 Tests exercise the shipped WASM, actual moving frames, pixel quality, native
 state reset, key/delta metadata, owned outputs, malformed inputs and lifecycle.

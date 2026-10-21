@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { setImmediate as turn } from 'node:timers/promises';
-import { MediaRuntime } from '../src/media.js';
-import { createKingVideoEncoder, createKingVideoDecoder } from '../src/codecs/king-video.js';
+import { MediaRuntime, VIDEO_PROFILE } from '../src/media.js';
+import { MeshClient } from '../src/mesh.js';
+import { createKingVideoEncoder, createKingVideoDecoder, parseKingVideoFrame, KING_VIDEO_PROFILE } from '../src/codecs/king-video.js';
 import { loadWlvcModule } from '../src/codecs/wlvc-module.js';
 import { KIND } from '../src/packet.js';
 
@@ -134,59 +135,65 @@ function texture(frame, noise) {
   return rgba;
 }
 
-test('actual textured WLVC capture adapts native quality within a finite ten-peer byte budget', async t => {
-  let now = 0, rgba, creations = 0; const frames = [], quality = [];
+test('compiled WLVC capture preserves its exact fixed profile through roster and transport changes', async t => {
+  let now = 0, rgba; const frames = [], creations = [];
   t.mock.method(performance, 'now', () => now);
+  const reference = await createKingVideoEncoder({ ...KING_VIDEO_PROFILE, worker: false });
   const decoder = await createKingVideoDecoder({ worker: false });
-  const runtime = new MediaRuntime({ codecs: { createVideoEncoder: options => { creations++; return createKingVideoEncoder({ ...options, worker: false }); } },
+  const runtime = new MediaRuntime({ codecs: { createVideoEncoder: options => { creations.push({ ...options }); return createKingVideoEncoder({ ...options, worker: false }); } },
     onEncoded: async frame => {
-      const pixels = (await decoder.decode(frame.payload)).rgba;
-      let squared = 0;
-      for (let index = 0; index < rgba.length; index++) if (index % 4 !== 3) squared += (rgba[index] - pixels[index]) ** 2;
-      quality.push(10 * Math.log10(255 ** 2 / (squared / (320 * 192 * 3))));
+      const direct = await reference.encode(rgba, { key: frame.key });
+      assert.deepEqual(frame.payload, direct.payload, 'The call passes the original compiled encoder bytes unchanged');
+      const header = parseKingVideoFrame(frame.payload);
+      assert.equal(header.quality, KING_VIDEO_PROFILE.quality);
+      assert.equal(header.width, KING_VIDEO_PROFILE.width); assert.equal(header.height, KING_VIDEO_PROFILE.height);
+      await decoder.decode(frame.payload);
       frames.push({ at: now, bytes: frame.payload.length, key: frame.key }); return true;
     } });
-  runtime.active = true; runtime.setRoomSize(10);
+  const mesh = new MeshClient(); mesh.id = '99'; mesh.room = 'fixed-codec'; mesh.media = runtime;
+  const known = new Map();
+  mesh.gossip = { getPeer: id => known.get(id), addPeer: id => known.set(id, {}), removePeer: id => known.delete(id) };
+  mesh.security = { updateParticipants: () => Promise.resolve() };
+  mesh.links.set('1', { closed: false, pc: { getStats: async () => new Map() }, channel: { readyState: 'open', bufferedAmount: 1024 * 1024 } });
+  runtime.active = true;
   runtime.video = { readyState: 2, pause() {} };
   runtime.context = { drawImage() {}, getImageData: () => ({ data: rgba }) };
   try {
-    let bytes = 0;
-    for (let index = 0; index < 160; index++) {
-      now = index * 125; rgba = texture(index, index < 80 ? 8 : 32);
-      if (index % 8 === 0) runtime.updateSendPressure({}, now);
+    for (let index = 0; index < 32; index++) {
+      now = index * 1000 / VIDEO_PROFILE.fps; rgba = texture(index, index < 16 ? 8 : 32);
+      if (index % 8 === 0) {
+        const participants = [1, 3, 10, 3][index / 8];
+        mesh.applyRoster({ room_id: mesh.room, participants: [{ user: { id: 99 } }, ...Array.from({ length: participants - 1 }, (_, member) => ({ user: { id: member + 1 } }))] });
+        mesh.sampleTransportStats(); runtime.setNetworkRtt(100);
+      }
       await runtime.captureVideo();
-      bytes = frames.reduce((sum, frame) => sum + frame.bytes, 0);
-      assert.ok(bytes <= runtime.videoBudget.bytesPerSecond * (1 + now / 1000), 'Every emitted prefix respects token-bucket rate plus one-second burst');
+      assert.equal(runtime.nextVideoAt, now + 1000 / VIDEO_PROFILE.fps);
     }
-    assert.ok(frames.length >= 140, `Textured capture must preserve sustained video cadence: ${frames.length}/160`);
-    assert.ok(frames.every(frame => frame.bytes <= 6144), 'Keys fit four ten-peer frame allowances; deltas are smaller');
-    assert.ok(creations <= 160 * 3, 'Native retries are bounded to three per capture');
-    assert.ok(runtime.stats.videoReencodes > 0); assert.ok(runtime.videoBudget.quality < 60);
-    assert.ok(Math.min(...quality) >= 19, 'Synthetic decoded output must retain image content after native adaptation');
-    const proof = { scope: 'Virtual20-second MediaRuntime capture with actual original native WASM, deterministic moving texture/noise and actual decoding; no network/camera claim',
-      emitted: frames.length, payloadBytes: bytes, payloadBytesPerSecond: bytes / 20, budget: runtime.videoBudget,
-      reencodes: runtime.stats.videoReencodes, drops: runtime.stats.videoBudgetDrops, minimumPSNR: Math.min(...quality), frames };
+    assert.equal(frames.length, 32, 'No frame is discarded or re-encoded to satisfy a video byte policy');
+    assert.ok(frames.some(frame => frame.bytes > 32 * 1024), 'Large native outputs pass beyond the removed policy ceiling');
+    assert.deepEqual(creations, [{ ...KING_VIDEO_PROFILE }]);
+    const proof = { scope: 'Actual original compiled WASM bytes compared against a direct encoder through one/three/ten/three roster changes and high transport buffers; generated texture only',
+      emitted: frames.length, profile: VIDEO_PROFILE, frames };
     await mkdir(new URL('../test-results/', import.meta.url), { recursive: true });
-    await writeFile(new URL('../test-results/king-video-budget-proof.json', import.meta.url), `${JSON.stringify(proof, null, 2)}\n`);
-  } finally { decoder.close(); await runtime.stop(); }
+    await writeFile(new URL('../test-results/king-video-fixed-proof.json', import.meta.url), `${JSON.stringify(proof, null, 2)}\n`);
+  } finally { reference.close(); decoder.close(); await runtime.stop(); }
 });
 
-test('a rejected handoff or exhausted byte bucket retires native prediction before another publication', async t => {
+test('a rejected handoff requests a genuine native keyframe at the unchanged codec profile', async t => {
   let now = 0, rejectNext = true; const keys = [];
+  const profiles = [];
   t.mock.method(performance, 'now', () => now);
-  const runtime = new MediaRuntime({ codecs: { createVideoEncoder: options => createKingVideoEncoder({ ...options, worker: false }) },
+  const runtime = new MediaRuntime({ codecs: { createVideoEncoder: options => { profiles.push({ ...options }); return createKingVideoEncoder({ ...options, worker: false }); } },
     onEncoded: frame => { keys.push(frame.key); if (rejectNext) { rejectNext = false; return false; } return true; } });
-  runtime.active = true; runtime.setRoomSize(10); runtime.video = { readyState: 2, pause() {} };
+  runtime.active = true; runtime.video = { readyState: 2, pause() {} };
   runtime.context = { drawImage() {}, getImageData: () => ({ data: texture(1, 8) }) };
   try {
     await runtime.captureVideo(); now = 125; await runtime.captureVideo();
     assert.deepEqual(keys.slice(0, 2), [true, true], 'A failed transport handoff cannot be followed by a dependent delta');
     assert.equal(runtime.stats.videoTransportRejected, 1);
-    runtime.videoCredit = { at: now, tokens: 0 };
-    await runtime.captureVideo(); const published = keys.length;
-    assert.ok(runtime.stats.videoBudgetDrops > 0);
-    now += 1000; await runtime.captureVideo();
-    assert.equal(keys.length, published + 1); assert.equal(keys.at(-1), true, 'A budget-discarded native frame also requires a genuine key');
-    assert.ok(runtime.videoPayloadHistory.length <= 12);
+    assert.equal(profiles.length, 1, 'A temporarily unavailable receiver does not reload the compiled WASM worker');
+    runtime.setCamera(false); runtime.setCamera(true); now += 125; await runtime.captureVideo();
+    assert.equal(keys.at(-1), true);
+    assert.deepEqual(profiles, [{ ...KING_VIDEO_PROFILE }, { ...KING_VIDEO_PROFILE }]);
   } finally { await runtime.stop(); }
 });

@@ -1,16 +1,13 @@
 import { KIND } from './packet.js';
 import { createKingAudioProcessor } from './codecs/king-audio.js';
-import { createKingVideoEncoder, createKingVideoDecoder, parseKingVideoFrame } from './codecs/king-video.js';
+import { createKingVideoEncoder, createKingVideoDecoder, parseKingVideoFrame, KING_VIDEO_PROFILE } from './codecs/king-video.js';
 
 const WIDTH = 320;
 const HEIGHT = 192;
 const FPS = 12;
 const AUDIO_RATE = 16000;
 const later = (a, b) => a !== b && ((a - b) >>> 0) < 0x80000000;
-export function videoBudget(participants) {
-  return { quality: 60, fps: participants >= 7 ? 8 : participants >= 4 ? 10 : 12,
-    bytesPerSecond: (participants >= 7 ? 12 : participants >= 4 ? 24 : 48) * 1024 };
-}
+export const VIDEO_PROFILE = Object.freeze({ ...KING_VIDEO_PROFILE, fps: FPS });
 
 // One local capture pipeline and a bounded decoder/jitter buffer per remote
 // participant. The transport hands this class complete, encoded frames.
@@ -33,12 +30,6 @@ export class MediaRuntime {
     this.capabilities = { wlvc: true, audio: { king: true, pcm: true } };
     this.audioSelection = { codec: 'king_pcm16', sampleRate: AUDIO_RATE };
     this.audioEncodingRevision = 0;
-    this.videoBudget = videoBudget(1);
-    this.roomParticipants = 1;
-    this.nominalVideoBudget = { ...this.videoBudget };
-    this.encodedQuality = this.videoBudget.quality;
-    this.videoPayloadHistory = [];
-    this.videoScale = 1;
     this.videoReorderWaitMs = 200;
     this.audioLeadSeconds = .025;
     this.networkRttMs = 0;
@@ -50,7 +41,7 @@ export class MediaRuntime {
     this.captureRevision = 0;
     this.captureMessages = 0;
     this.videoCount = 0;
-    this.stats = { audioPackets: 0, videoFrames: 0, videoPayloadBytes: 0, videoBudgetDrops: 0, videoReencodes: 0, videoTransportRejected: 0,
+    this.stats = { audioPackets: 0, videoFrames: 0, videoPayloadBytes: 0, videoTransportRejected: 0,
       decodedAudio: 0, playedAudio: 0, completedAudio: 0, concealedAudio: 0, completedConcealedAudio: 0, decodedVideo: 0, audioLevel: 0, audioState: 'closed', videoCodec: 'wlvc', audioCodec: 'king_pcm16', audioUnderruns: 0, audioSkipped: 0, videoErrors: 0 };
   }
 
@@ -62,10 +53,8 @@ export class MediaRuntime {
       captureRms: this.captureRms ?? null,
       microphone: this.microphone, camera: this.camera, codec: this.videoCodec,
       audioCodec: this.stats.audioCodec, audioEncoder: { backend: this.audioProcessor?.backend || null, processedBlocks: this.kingAudioBlocks || 0 },
-      audioCapabilities: this.capabilities.audio, videoBudget: { ...this.videoBudget },
-      nominalVideoBudget: { ...this.nominalVideoBudget }, videoScale: this.videoScale,
-      videoPayloadBytesLastSecond: this.videoPayloadRate(), videoBudgetDrops: this.stats.videoBudgetDrops,
-      videoReencodes: this.stats.videoReencodes, videoTransportRejected: this.stats.videoTransportRejected,
+      audioCapabilities: this.capabilities.audio, videoProfile: { ...VIDEO_PROFILE },
+      videoTransportRejected: this.stats.videoTransportRejected,
       networkRttMs: this.networkRttMs, videoReorderWaitMs: this.videoReorderWaitMs, audioLeadMs: this.audioLeadSeconds * 1000,
       tracks: (this.stream?.getTracks() || []).map(track => ({ kind: track.kind, enabled: track.enabled, muted: track.muted, readyState: track.readyState })),
       videoSource: this.video ? { readyState: this.video.readyState, paused: this.video.paused, currentTime: this.video.currentTime,
@@ -121,7 +110,7 @@ export class MediaRuntime {
       await this.video.play();
       if (!current()) return;
       const revision = this.videoEncodingRevision;
-      const encoder = await this.codecs.createVideoEncoder({ width: WIDTH, height: HEIGHT, quality: this.videoBudget.quality, keyFrameInterval: 12 });
+      const encoder = await this.codecs.createVideoEncoder(KING_VIDEO_PROFILE);
       if (!current() || revision !== this.videoEncodingRevision || !this.camera) { encoder.close(); return; }
       this.encoder = encoder;
     })();
@@ -290,76 +279,8 @@ export class MediaRuntime {
 
   requestKeyFrame() { this.forceKeyFrame = true; }
 
-  setRoomSize(participants) {
-    this.roomParticipants = participants;
-    this.nominalVideoBudget = videoBudget(participants); this.applyVideoBudget();
-  }
-
-  applyVideoBudget() {
-    const budget = { quality: Math.max(1, Math.min(this.encodedQuality, Math.round(this.nominalVideoBudget.quality * this.videoScale))),
-      fps: Math.max(5, Math.round(this.nominalVideoBudget.fps * this.videoScale)),
-      bytesPerSecond: this.nominalVideoBudget.bytesPerSecond };
-    if (budget.quality === this.videoBudget.quality && budget.fps === this.videoBudget.fps && budget.bytesPerSecond === this.videoBudget.bytesPerSecond) return;
-    const reconfigure = budget.quality !== this.videoBudget.quality;
-    this.videoBudget = budget;
-    if (reconfigure) { this.videoEncodingRevision++; this.encoder?.close(); this.encoder = null; }
-    if (this.videoCredit) this.videoCredit.tokens = Math.min(this.videoCredit.tokens, budget.bytesPerSecond);
-    this.requestKeyFrame();
-  }
-
-  videoPayloadRate(at = performance.now()) {
-    while (this.videoPayloadHistory.length && this.videoPayloadHistory[0].at <= at - 1000) this.videoPayloadHistory.shift();
-    return this.videoPayloadHistory.reduce((sum, frame) => sum + frame.bytes, 0);
-  }
-
-  takeVideoCredit(bytes, at) {
-    const rate = this.videoBudget.bytesPerSecond;
-    const previous = this.videoCredit || { at, tokens: rate };
-    previous.tokens = Math.min(rate, previous.tokens + Math.max(0, at - previous.at) * rate / 1000);
-    previous.at = at; this.videoCredit = previous;
-    if (bytes > previous.tokens) return false;
-    previous.tokens -= bytes; return true;
-  }
-
-  lowerVideoQuality(bytes, target, at) {
-    const quality = this.videoBudget.quality;
-    if (quality <= 1) return false;
-    this.encodedQuality = Math.max(1, Math.min(quality - 1, Math.floor(quality * Math.sqrt(target / bytes) * .85)));
-    this.lastVideoQualityChangeAt = at;
-    this.applyVideoBudget();
-    return true;
-  }
-
   retireVideoPrediction() {
     this.videoEncodingRevision++; this.encoder?.close(); this.encoder = null; this.requestKeyFrame();
-  }
-
-  dropEncodedVideo(reason, bytes, at) {
-    this.stats.videoBudgetDrops++;
-    this.lowerVideoQuality(bytes, this.videoBudget.bytesPerSecond / this.videoBudget.fps, at);
-    // Native prediction already consumed this frame. A later delta cannot be
-    // published against a receiver that never saw it.
-    this.retireVideoPrediction();
-    this.onDiagnostic('video-byte-budget', { reason, bytes, quality: this.videoBudget.quality, bytesPerSecond: this.videoBudget.bytesPerSecond });
-  }
-
-  updateSendPressure({ videoDropped = 0, audioDropped = 0, maxBufferedAmount = 0 } = {}, at = performance.now()) {
-    if (videoDropped || audioDropped || maxBufferedAmount >= 48 * 1024) {
-      this.pressureWindows = (this.pressureWindows || 0) + 1; this.lastVideoPressureAt = at;
-      if (this.pressureWindows >= 2 && at - (this.lastVideoAdaptAt ?? -Infinity) >= 2000) {
-        this.videoScale = Math.max(.42, this.videoScale / 2); this.lastVideoAdaptAt = at; this.pressureWindows = 0; this.applyVideoBudget();
-      }
-    } else {
-      this.pressureWindows = 0;
-      if (this.videoScale < 1 && at - (this.lastVideoPressureAt || 0) > 10000 && at - (this.lastVideoAdaptAt || 0) > 10000) {
-        this.videoScale = Math.min(1, this.videoScale * 1.2); this.lastVideoAdaptAt = at; this.applyVideoBudget();
-      }
-      if (this.encodedQuality < this.nominalVideoBudget.quality && at - (this.lastVideoQualityChangeAt ?? 0) >= 10000 &&
-          at - (this.lastVideoPressureAt ?? -Infinity) >= 10000 && this.videoPayloadRate(at) < this.videoBudget.bytesPerSecond * .7) {
-        this.encodedQuality = Math.min(this.nominalVideoBudget.quality, Math.max(this.encodedQuality + 1, Math.ceil(this.encodedQuality * 1.15)));
-        this.lastVideoQualityChangeAt = at; this.applyVideoBudget();
-      }
-    }
   }
 
   setNetworkRtt(rttMs) {
@@ -376,41 +297,25 @@ export class MediaRuntime {
     if (!this.active || this.starting || this.captureBusy) return;
     clearTimeout(this.videoTimer); this.captureBusy = true;
     const start = performance.now(), session = this.startRevision;
-    let revision = this.videoEncodingRevision;
+    const revision = this.videoEncodingRevision;
     const current = () => this.active && this.camera && this.startRevision === session && revision === this.videoEncodingRevision;
     try {
       if (this.camera && this.video?.readyState >= 2) {
         this.context.drawImage(this.video, 0, 0, WIDTH, HEIGHT);
         const rgba = this.context.getImageData(0, 0, WIDTH, HEIGHT).data;
-        for (let attempt = 0; attempt < 3; attempt++) {
-          if (!this.encoder) {
-            const encoder = await this.codecs.createVideoEncoder({ width: WIDTH, height: HEIGHT, quality: this.videoBudget.quality, keyFrameInterval: this.videoBudget.fps });
-            if (!current()) { encoder.close(); return; }
-            this.encoder = encoder;
-          }
-          if (!current()) return;
-          const elapsed = start - (this.lastKeyFrameAt ?? -Infinity);
-          const key = elapsed >= 1000 || Boolean(this.forceKeyFrame && elapsed >= 250);
-          const encoded = await this.encoder.encode(rgba, { timestamp: Math.round(performance.now() * 1000), key });
-          if (!current()) return;
-          const at = performance.now(), bytes = encoded.payload.byteLength;
-          const target = Math.min(32 * 1024, this.videoBudget.bytesPerSecond,
-            this.videoBudget.bytesPerSecond / this.videoBudget.fps * (encoded.key ? 4 : 1.25));
-          if (bytes > target) {
-            if (attempt < 2 && this.lowerVideoQuality(bytes, target, at)) {
-              this.stats.videoReencodes++; revision = this.videoEncodingRevision; continue;
-            }
-            this.dropEncodedVideo('frame-too-large', bytes, at); return;
-          }
-          if (!this.takeVideoCredit(bytes, at)) { this.dropEncodedVideo('rate-limit', bytes, at); return; }
-          this.stats.videoFrames++; this.stats.videoPayloadBytes += bytes; this.lastVideoCaptureAt = Date.now();
-          this.videoPayloadHistory.push({ at, bytes }); this.videoPayloadRate(at);
-          const accepted = await this.onEncoded({ kind: KIND.WLVC, ...encoded });
-          if (!current()) return;
-          if (accepted === false && this.roomParticipants > 1) { this.stats.videoTransportRejected++; this.retireVideoPrediction(); }
-          else if (encoded.key) { this.lastKeyFrameAt = start; this.forceKeyFrame = false; }
-          break;
+        if (!this.encoder) {
+          const encoder = await this.codecs.createVideoEncoder(KING_VIDEO_PROFILE);
+          if (!current()) { encoder.close(); return; }
+          this.encoder = encoder;
         }
+        if (!current()) return;
+        const encoded = await this.encoder.encode(rgba, { timestamp: Math.round(performance.now() * 1000), key: Boolean(this.forceKeyFrame) });
+        if (!current()) return;
+        this.stats.videoFrames++; this.stats.videoPayloadBytes += encoded.payload.byteLength; this.lastVideoCaptureAt = Date.now();
+        const accepted = await this.onEncoded({ kind: KIND.WLVC, ...encoded });
+        if (!current()) return;
+        if (accepted === false) { this.stats.videoTransportRejected++; this.requestKeyFrame(); }
+        else if (encoded.key) this.forceKeyFrame = false;
       }
     } catch (error) {
       if (this.active && revision === this.videoEncodingRevision) {
@@ -418,7 +323,7 @@ export class MediaRuntime {
         this.onDiagnostic('capture-error', { codec: 'wlvc', reason: error.name || 'capture-failed' }); this.onError(`KingRT video capture: ${error.message}`);
       }
     } finally {
-      this.captureBusy = false; this.nextVideoAt = start + 1000 / this.videoBudget.fps;
+      this.captureBusy = false; this.nextVideoAt = start + 1000 / FPS;
       if (this.active) this.videoTimer = setTimeout(() => this.captureVideo(), Math.max(0, this.nextVideoAt - performance.now()));
     }
   }

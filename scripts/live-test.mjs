@@ -75,11 +75,20 @@ try {
         controlsRead += line.length + 1;
         if (!line) continue;
         const command = JSON.parse(line);
-        if (!page && ['reload', 'probe', 'snapshot'].includes(command.action)) {
+        if (!page && ['join', 'reload', 'probe', 'snapshot'].includes(command.action)) {
           record({ kind: 'monitor-info', message: 'Browser diagnostics require an explicitly controlled browser; this host logs control-plane events only.' });
           continue;
         }
-        if (command.action === 'reload') {
+        if (command.action === 'join') {
+          // The operator issues this only for an explicitly requested call or
+          // restart. Opening the testing window alone never starts capture.
+          const joined = await page.evaluate(() => Boolean(window.__kingrt?.joined));
+          if (!joined) {
+            if (typeof command.name === 'string') await page.locator('#name').fill(command.name.slice(0, 40));
+            await page.locator('#join').click();
+            record({ kind: 'browser-join-requested' });
+          }
+        } else if (command.action === 'reload') {
           const joined = await page.evaluate(() => Boolean(window.__kingrt?.joined));
           if (!joined || command.force === true) { await page.reload(); record({ kind: 'browser-reloaded', forced: command.force === true }); }
           else console.log('LIVE_RELOAD_REFUSED: participant is in a call; use an explicit forced reload only after warning them.');

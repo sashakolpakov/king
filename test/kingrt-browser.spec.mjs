@@ -18,9 +18,11 @@ const profileOnly = process.env.KINGRT_BROWSER_PROFILE === '1';
 const profileJavaScript = process.env.KINGRT_BROWSER_PROFILE_JS === '1';
 const onsetOnly = process.env.KINGRT_BROWSER_ONSET === '1';
 const scaleOnset = process.env.KINGRT_BROWSER_ONSET_SCALE === '1';
+const fidelity = process.env.KINGRT_BROWSER_FIDELITY === '1';
 assert.ok([3, 10].includes(maximum) || profileOnly && maximum === 6 || onsetOnly && maximum === 9, 'Invalid maximum for the selected acceptance/profiling mode');
 assert.ok([1, 3].includes(browserProcesses), 'KINGRT_BROWSER_PROCESSES must be 1 or 3');
 assert.ok(!scaleOnset || onsetOnly && maximum === 10 && !profileJavaScript, 'Lean scale mode requires ONSET=1, MAX_PEERS=10 and no JavaScript profiler');
+assert.ok(!fidelity || maximum === 3 && !profileOnly && !onsetOnly, 'Pixel fidelity mode is limited to the three-peer acceptance');
 
 const scenario = scaleOnset ? 'original native King/WLVC acceptance: eight baseline, ninth fresh coverage, ten quality and recovery'
   : onsetOnly ? 'original KingRT targeted eight-to-nine JavaScript onset profile'
@@ -28,7 +30,7 @@ const scenario = scaleOnset ? 'original native King/WLVC acceptance: eight basel
       : `original PHP sessions, WLVC, King DSP and protected IIBIN gossip work at ${maximum === 3 ? 'one and three' : 'one, three and ten'} participants`;
 test(scenario, { timeout: scaleOnset ? 120000 : profileOnly ? maximum === 6 ? 60000 : 100000 : 90000 }, async t => {
   const proof = { started: new Date().toISOString(), scope: 'One physical computer, isolated Chrome contexts, canvas/tone capture only; no real camera/microphone, physical speaker or Wi-Fi claim',
-    maximum, nativeRequired: native, browserProcesses, profileOnly, onsetOnly, scaleOnset,
+    maximum, nativeRequired: native, browserProcesses, profileOnly, onsetOnly, scaleOnset, fidelity,
     wireInspection: onsetOnly ? 'IIBIN magic only; no deep packet inspection' : 'Sampled IIBIN, KPMF and key-signal metadata',
     contextOwners: [], progress: [], stages: [], errors: [], passed: false };
   const bounded = async (promise, label, milliseconds) => {
@@ -64,6 +66,8 @@ test(scenario, { timeout: scaleOnset ? 120000 : profileOnly ? maximum === 6 ? 60
   const browser = await launchBrowser();
   proof.browser = browser.version(); proof.sandbox = true;
   const pages = [], requests = [];
+  const generatedReferences = new Map(), fidelityPaths = new Map();
+  let capturedReferences = 0, missingReferences = 0;
 
   async function processSnapshot() {
     const at = Date.now(), processes = (await Promise.all(browsers.map(async (browser, browserIndex) => {
@@ -81,7 +85,7 @@ test(scenario, { timeout: scaleOnset ? 120000 : profileOnly ? maximum === 6 ? 60
   async function compactSnapshots() {
     return Promise.all(pages.map((page, index) => bounded(page.evaluate(() => {
       const mesh = window.__kingrt.mesh, media = mesh.media;
-      return { at: Date.now(), id: mesh.id, state: mesh.state, stats: { ...mesh.stats }, budget: media?.videoBudget,
+      return { at: Date.now(), id: mesh.id, state: mesh.state, stats: { ...mesh.stats }, profile: mesh.diagnostics().media?.videoProfile,
         security: mesh.security?.diagnostics(),
         audio: [...(media?.audioPeers || [])].map(([id, peer]) => ({ id, completed: peer.completed, received: peer.received,
           queued: peer.packets.size, lastCompletedAt: peer.lastCompletedAt })),
@@ -241,7 +245,7 @@ test(scenario, { timeout: scaleOnset ? 120000 : profileOnly ? maximum === 6 ? 60
     while (browsers.length <= owner) await launchBrowser();
     const context = await bounded(browsers[owner].newContext({ viewport: { width: 1280, height: 900 } }), 'context creation', 5000);
     if (!denied) proof.contextOwners.push(owner);
-    await context.addInitScript(({ index, onsetOnly }) => {
+    await context.addInitScript(({ index, onsetOnly, fidelity }) => {
       const wire = window.__kingrtWire = { binary: 0, iibin: 0, invalid: 0, inspectionErrors: 0, kinds: {}, protectedAudio: 0, protectedVideo: 0,
         protectedChat: 0, unprotectedPayloads: 0, decoderBackends: {}, keySignals: {}, headSent: {}, headReceived: {}, forbiddenHead: 0, nativeCodecCalls: 0, syntheticCaptureCalls: 0, inspectUntil: 0 };
       for (const name of ['VideoEncoder', 'VideoDecoder', 'AudioEncoder', 'AudioDecoder']) Object.defineProperty(window, name, { configurable: true, value: class {
@@ -284,14 +288,24 @@ test(scenario, { timeout: scaleOnset ? 120000 : profileOnly ? maximum === 6 ? 60
       };
       Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { configurable: true, value: async constraints => {
         wire.syntheticCaptureCalls++;
-        const canvas = document.createElement('canvas'); canvas.width = 320; canvas.height = 192;
+        const canvas = document.createElement('canvas'); canvas.width = fidelity ? 640 : 320; canvas.height = fidelity ? 360 : 192;
         const paint = canvas.getContext('2d'), gradient = paint.createLinearGradient(0, 0, 320, 192);
         gradient.addColorStop(0, `hsl(${index * 31}, 50%, 30%)`); gradient.addColorStop(1, '#99b4c8');
         let frame = 0;
-        const draw = () => { paint.fillStyle = gradient; paint.fillRect(0, 0, 320, 192);
+        const draw = () => {
+          if (fidelity) {
+            const t = frame++ / 12;
+            paint.fillStyle = '#19202c'; paint.fillRect(0, 0, 640, 360);
+            for (let bar = 0; bar < 8; bar++) { paint.fillStyle = ['#bba8ff', '#78c0cf', '#e2be76', '#dc8ca1'][bar % 4]; paint.fillRect((bar * 100 + t * 45) % 740 - 100, 220, 60, 130); }
+            paint.fillStyle = '#eeeaff'; paint.font = 'bold 54px sans-serif'; paint.fillText('SPUTNIK', 40, 90);
+            paint.font = '23px monospace'; paint.fillText(`LOCAL TEST PEER · ${t.toFixed(1)} s`, 40, 137);
+            paint.fillStyle = '#78c0cf'; paint.beginPath(); paint.arc(520, 90, 20 + Math.sin(t * 3) * 8, 0, Math.PI * 2); paint.fill();
+            return;
+          }
+          paint.fillStyle = gradient; paint.fillRect(0, 0, 320, 192);
           paint.fillStyle = '#e77555'; paint.fillRect((frame++ * 3) % 260, 60, 60, 65);
           paint.fillStyle = '#ffffff'; paint.font = '18px sans-serif'; paint.fillText(`Synthetic ${index + 1}`, 12, 30); };
-        draw(); const timer = setInterval(draw, 80), video = canvas.captureStream(12);
+        draw(); const timer = setInterval(draw, fidelity ? 1000 / 12 : 80), video = canvas.captureStream(12);
         const audio = new AudioContext(), destination = audio.createMediaStreamDestination(), oscillator = audio.createOscillator(), gain = audio.createGain();
         oscillator.frequency.value = 300 + index * 27; gain.gain.value = .05;
         oscillator.connect(gain).connect(destination); oscillator.start(); await audio.resume();
@@ -304,13 +318,29 @@ test(scenario, { timeout: scaleOnset ? 120000 : profileOnly ? maximum === 6 ? 60
         }
         return stream;
       } });
-    }, { index, onsetOnly });
+    }, { index, onsetOnly, fidelity });
     const page = await context.newPage(); if (!denied) pages.push(page);
+    if (fidelity) {
+      await page.exposeFunction('__registerGeneratedReference', ({ origin, timestamp, pixels }) => {
+        generatedReferences.set(`${origin}:${timestamp}`, Buffer.from(pixels, 'base64')); capturedReferences++;
+        while (generatedReferences.size > 96) generatedReferences.delete(generatedReferences.keys().next().value);
+      });
+      await page.exposeFunction('__verifyGeneratedPixels', ({ origin, receiver, timestamp, pixels }) => {
+        const reference = generatedReferences.get(`${origin}:${timestamp}`);
+        if (!reference) { missingReferences++; return; }
+        const decoded = Buffer.from(pixels, 'base64'); assert.equal(decoded.length, reference.length);
+        let squared = 0;
+        for (let pixel = 0; pixel < reference.length; pixel++) if (pixel % 4 !== 3) squared += (reference[pixel] - decoded[pixel]) ** 2;
+        const psnr = 10 * Math.log10(255 ** 2 / (squared / (reference.length * 3 / 4)));
+        const path = `${origin}->${receiver}`, sample = fidelityPaths.get(path) || { origin, receiver, samples: 0, minimumPSNR: Infinity };
+        sample.samples++; sample.minimumPSNR = Math.min(sample.minimumPSNR, psnr); fidelityPaths.set(path, sample);
+      });
+    }
     page.on('pageerror', error => proof.errors.push({ index, message: error.message.slice(0, 300), stack: String(error.stack || '').slice(0, 1500) }));
     page.on('request', request => { const path = new URL(request.url()).pathname; if (path.startsWith('/api/')) requests.push({ index, path, method: request.method() }); });
     await bounded(page.goto(url), 'page navigation', 10000);
     await bounded(page.waitForFunction(() => window.__kingrt?.mesh, null, { timeout: 10000, polling: 250 }), 'application load', 11000);
-    await page.evaluate(async () => {
+    await page.evaluate(async fidelity => {
       const { parsePacket, KIND } = await import('/src/packet.js');
       window.__inspectKingPacket = data => {
         if (!(data instanceof ArrayBuffer)) throw Error('Expected original IIBIN ArrayBuffer');
@@ -335,6 +365,33 @@ test(scenario, { timeout: scaleOnset ? 120000 : profileOnly ? maximum === 6 ? 60
         const media = window.__kingrt.mesh.media;
         if (!media || window.__attemptedMedia === media) return;
         window.__attemptedMedia = media;
+        if (fidelity) {
+          const toBase64 = bytes => { let string = ''; for (let offset = 0; offset < bytes.length; offset += 16384) string += String.fromCharCode(...bytes.subarray(offset, offset + 16384)); return btoa(string); };
+          const createEncoder = media.codecs.createVideoEncoder;
+          media.codecs.createVideoEncoder = async options => {
+            if (options.quality !== 60 || options.keyFrameInterval !== 8) throw Error('Sputnik fidelity requires the fixed original q60/GOP8 configuration');
+            const codec = await createEncoder(options), encode = codec.encode.bind(codec);
+            codec.encode = async (rgba, metadata) => {
+              const reference = window.__testFidelityEnabled && Math.floor(metadata.timestamp / 100000) % 3 === 0 ? rgba.slice() : null;
+              const result = await encode(rgba, metadata);
+              if (result.payload[6] !== 60) throw Error('Original compiled frame changed its fixed quality');
+              if (reference && window.__kingrt.mesh.id) await window.__registerGeneratedReference({ origin: window.__kingrt.mesh.id, timestamp: result.timestamp, pixels: toBase64(reference) });
+              return result;
+            };
+            return codec;
+          };
+          const createDecoder = media.codecs.createVideoDecoder;
+          media.codecs.createVideoDecoder = async options => {
+            const codec = await createDecoder(options), decode = codec.decode.bind(codec);
+            codec.decode = async (payload, metadata) => {
+              const origin = [...media.videoPeers].find(([, peer]) => peer.decoder === codec)?.[0];
+              const result = await decode(payload, metadata);
+              if (window.__testFidelityEnabled && origin && Math.floor(metadata.timestamp / 100000) % 3 === 0) await window.__verifyGeneratedPixels({ origin, receiver: window.__kingrt.mesh.id, timestamp: metadata.timestamp, pixels: toBase64(result.rgba) });
+              return result;
+            };
+            return codec;
+          };
+        }
         const encoded = media.onEncoded;
         media.onEncoded = frame => {
           if (frame.kind === KIND.WLVC) window.__kingrtWire.encoderBackend = media.encoder?.backend;
@@ -345,7 +402,7 @@ test(scenario, { timeout: scaleOnset ? 120000 : profileOnly ? maximum === 6 ? 60
         const backend = window.__kingrt.mesh.media?.videoPeers.get(detail.peerId)?.decoder?.backend;
         if (backend) window.__kingrtWire.decoderBackends[detail.peerId] = backend;
       });
-    });
+    }, fidelity);
     await page.locator('#name').fill(`Synthetic ${index + 1}`); await page.locator('#join').click();
     await bounded(page.waitForFunction(() => window.__kingrt.joined || document.getElementById('join-error').textContent, null, { timeout: 15000, polling: 250 }), 'UI join', 16000);
     if (denied) {
@@ -550,7 +607,19 @@ test(scenario, { timeout: scaleOnset ? 120000 : profileOnly ? maximum === 6 ? 60
       await phase('encrypted-chat', encryptedChat, 6000);
     } else {
       await addPeer(0); await measure(1, 1000);
-      await addPeer(1); await addPeer(2); await measure(3, 3000);
+      await addPeer(1); await addPeer(2);
+      if (fidelity) await Promise.all(pages.map(page => page.evaluate(() => { window.__testFidelityEnabled = true; })));
+      await measure(3, fidelity ? 6000 : 3000);
+      if (fidelity) {
+        await Promise.all(pages.map(page => page.evaluate(() => { window.__testFidelityEnabled = false; })));
+        proof.pixelFidelity = { scope: 'Generated Sputnik640x360 -> actual MediaRuntime320x192 capturedRGBA, originalWASM and encrypted RTC gossip -> original native decodedRGBA; sampled time windows, not performance-neutral instrumentation',
+          capturedReferences, missingReferences, boundedReferenceFrames: 96, paths: [...fidelityPaths.values()] };
+        assert.equal(fidelityPaths.size, 6, 'Every directed path must compare the actual received pixels with its sender capture');
+        for (const path of fidelityPaths.values()) {
+          assert.ok(path.samples >= 12, `Not enough pixel comparisons for ${path.origin}->${path.receiver}: ${path.samples}`);
+          assert.ok(path.minimumPSNR > 30, `Sputnik image fidelity below30dB for ${path.origin}->${path.receiver}: ${path.minimumPSNR}`);
+        }
+      }
       await encryptedChat();
       if (profileOnly) {
         await addPeer(3); await measure(4, 3000);

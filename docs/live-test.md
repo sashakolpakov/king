@@ -18,11 +18,22 @@ and chat, original PHP admission/signaling, sparse neighbor links and fresh
 per-origin delivery after repair and rejoin. Reports distinguish PHP streams
 development tests from actual native King execution. The current proof is
 `test-results/kingrt-browser-proof.json`; failed attempts retain their failures.
-The latest successful canonical report is the lean eight → nine → ten run,
-followed by the full control/recovery checks. It records only its measured
+The historical successful canonical report is the lean eight → nine → ten run,
+followed by the full control/recovery checks under the removed adaptive policy.
+It records only its measured
 eight- and ten-peer quality stages and ninth-peer fresh coverage. The separate
 `kingrt-browser-3.json` report contains the earlier full one/three checks and
-deeper wire inspection. See [validation details](kingrt-validation.md).
+deeper wire inspection. A real-call replay subsequently exposed severe visual
+artifacts at the adaptive policy's quality-one setting. Current validation uses
+fixed compiled WLVC 320×192, quality 60, three DWT levels, native keyframe interval
+eight and a 12 fps schedule, without automatic quality/bitrate/frame-rate policy
+or added compression. Native sources and WASM are unchanged. New codec and
+native-head one/three-participant fidelity checks passed: all six app paths
+matched generated Sputnik images at a minimum 33.05 dB PSNR, with at least
+11.66 rendered fps and 24.987 real audio blocks/s. Controls and recovery passed.
+The user's restarted three-participant call was reported clear. Fixed-profile
+ten-peer readiness and a replacement Mac package remain pending.
+See [validation details](kingrt-validation.md).
 
 Every remote origin must sustain at least 18 real completed 40 ms audio buffers
 and four decoded/rendered video frames per second. Concealment does not count as

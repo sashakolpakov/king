@@ -17,15 +17,17 @@ chat and media-key exchange travel through assigned browser neighbors. Neither
 Node nor PHP forwards those data-plane messages. There is no SFU, media store,
 server fanout, cloud control fleet or required external messaging service.
 
-**Integration status:** 140 runtime/native-head checks pass. The restored local
-one- and three-participant acceptance passed, followed by a final native
-eight → nine → ten run with all 90 media directions passing a 15-second quality
-window, then mute, media controls, repair, rejoin and signaling recovery.
-The ten-peer minimum was 24.98 real 40 ms audio completions/s and 7.82 rendered
-video frames/s. These are generated-media tests on one Mac, not ten physical
-devices. See [validation scope and limits](docs/kingrt-validation.md).
-Earlier Opus/VP8 results are historical. Old installers are archived under
-`dist/legacy-browser-codecs/`; current packaging is verified separately.
+**Integration status:** 140 runtime/native-head checks pass. Fixed-codec
+one/three-participant validation passed, including generated Sputnik image
+comparisons across all six remote paths (minimum 33.05 dB PSNR), media controls
+and recovery. The restarted live three-participant call was also reported clear.
+An earlier ten-peer run passed delivery and recovery counters under the removed
+adaptive policy, but a real-call replay exposed severe visual artifacts. That
+run does not establish fixed-profile ten-peer readiness. The existing Mac ZIP is
+superseded and awaits a rebuild after validation. See
+[validation scope and limits](docs/kingrt-validation.md).
+Earlier Opus/VP8 results and installers in `dist/legacy-browser-codecs/` are
+historical.
 
 ## Run from source
 
@@ -74,11 +76,11 @@ malicious participant. Room invitations are bearer access to the call.
 
 ## Media and verification
 
-The current WLVC profile uses aligned 320×192 frames, starting quality 60 and
-12/10/8 fps for small/medium/large rooms. Encoded-byte budgets are 48/24/12 KiB/s
-per origin. Actual output size and pressure lower the original quality parameter
-and frame rate; discarded deltas reset prediction before the next genuine key.
-There is no VP8/JPEG substitution. Audio passes through the original King DSP
+The compiled WLVC profile is fixed at 320×192, quality 60, three DWT levels and
+an eight-frame native keyframe interval, scheduled at 12 fps. Explicit recovery
+requests can force a keyframe. There is no automatic quality, bitrate, spatial
+or frame-rate policy, added transport compression, or VP8/JPEG substitution.
+The original native codec math and WASM are unchanged. Audio passes through the original King DSP
 then uses explicit 16 kHz mono PCM16. Its bandwidth is higher than the superseded
 Opus prototype and must be measured with the new encrypted gossip framing.
 The normal degree-three ten-peer flood sends 21 copies per origin across the
@@ -93,8 +95,9 @@ node --test test/kingrt-browser.spec.mjs
 ```
 
 Browser tests use generated media and isolated sandboxed browsers, never a user's
-camera or microphone. Local ten-peer tests establish local delivery; they do not
-prove ten physical devices, shared Wi-Fi capacity or the still-unresolved earlier
+camera or microphone. Earlier ten-peer tests measured delivery under the removed
+policy; the fixed profile needs its own ten-peer result. Local tests do not prove
+ten physical devices, shared Wi-Fi capacity or the still-unresolved earlier
 Mac–Windows connection. Other-device testing remains on hold at the user's request.
 
 The original sources and provenance remain reviewable in `codecs/`,

@@ -1,8 +1,9 @@
 # Restored KingRT validation
 
-Recorded on 2026-10-21 on one Apple silicon Mac. All browser media below is
-generated canvas video and tones in isolated, sandboxed Chrome processes.
-No physical camera or microphone was opened.
+Recorded on 2026-10-21 on one Apple silicon Mac. Automated checks use generated
+canvas video and tones in isolated, sandboxed Chrome processes, with no physical
+camera or microphone. The separate user-requested interactive call is summarized
+without recording its media.
 
 ## Native runtime and security
 
@@ -16,10 +17,33 @@ authenticated metadata, tampering, replay, bounded queues, sender-key loss,
 epoch rollback, malformed greetings and the asynchronous membership-key rotation
 barrier. An independent review cleared the final adapter before the browser run.
 
-## Local delivery and recovery
+## Fixed codec validation
 
-The final native-head run used three Chrome parent processes and completed in
-51 seconds. Its measured stages were:
+The current path uses the compiled original WLVC at fixed 320×192, quality 60,
+three DWT levels and native keyframe interval eight, scheduled at 12 fps.
+Recovery requests may force keys. Automatic quality, bitrate, spatial and
+frame-rate policies have been removed. No transport compression was added;
+native sources, codec mathematics and WASM are unchanged.
+
+The new codec and native-head one/three-participant checks passed in 18.9 seconds:
+
+- Exact generated Sputnik frames sent over a local RTCDataChannel and decoded
+  by nine original decoders: minimum 33.37 dB PSNR.
+- Three-participant native-head app: all six remote paths, 25–28 matched image
+  comparisons per path, no missing comparisons, minimum 33.05 dB PSNR.
+- Every path sustained at least 11.66 rendered frames/s and 24.987 real 40 ms
+  audio completions/s. Controls, repair, rejoin and signaling recovery passed.
+
+Reports are `test-results/king-video-proof.json` and `kingrt-browser-3.json`;
+`king-video-sputnik-fidelity.png` preserves generated source/decoded comparisons.
+The visible session was then restarted as Alex and two Sputnik participants;
+the user reported that its pictures looked fine. No fixed-profile ten-peer
+result or rebuilt installer is recorded yet. The existing Mac ZIP is superseded.
+
+## Historical local delivery and recovery
+
+The earlier native-head run used the now-removed adaptive policy, three Chrome
+parent processes and completed in 51 seconds. Its measured stages were:
 
 | Stage | Directed origin/receiver paths | Observation |
 | --- | ---: | --- |
@@ -38,12 +62,14 @@ origins. Output RMS during peer mute changed approximately 0.0348 → 0 → 0.03
 `test-results/kingrt-browser-scale-onset.json` and its canonical alias
 `kingrt-browser-proof.json` contain that run. The lean run inspects IIBIN magic
 and observes encryption/decryption and actual chat delivery; it does not claim
-deep KPMF packet sampling. The earlier restored-codec full one/three-peer run
-in `kingrt-browser-3.json` includes deeper wire inspection. Earlier four/six/
-eight probes and failed attempts remain diagnostic artifacts.
+deep KPMF packet sampling. The separate `kingrt-browser-3.json` now records the
+new fixed-profile one/three-peer checks and deeper wire inspection. Earlier
+four/six/eight probes and failed attempts remain diagnostic artifacts.
 
-Steady quality is established by the real completion/render deltas, not a claim
-of zero loss. Cumulative startup/churn counters include underruns, skipped audio,
+These counters establish delivery, not image fidelity. A subsequent real-call
+replay reproduced severe visual artifacts when the policy lowered WLVC quality
+to one. The old ten-peer result does not validate the fixed quality-60 path.
+Cumulative startup/churn counters include underruns, skipped audio,
 video budget drops and transport rejections. They were not reset at the start
 of the steady interval. Sampled RTT was 0–9 ms; peak summed owned-process RSS was
 7.34 GiB, with shared pages counted more than once. Browser resource figures do
@@ -59,14 +85,14 @@ single-computer network checks.
 
 ## Limits
 
-This proves the local original-codec pipeline and sparse supervised forwarding.
-It does not prove physical microphone/speaker quality, hidden-tab behavior,
+Historical runs exercise the original-codec pipeline and sparse supervised
+forwarding under their recorded configuration. They do not prove current
+fixed-profile ten-peer readiness, physical microphone/speaker quality, hidden-tab behavior,
 ten physical computers, Wi-Fi capacity, Internet NAT reachability or a sustained
 soak. The real Mac–Windows call remains unverified and held at the user's request.
 
-The current profile is 320×192 WLVC video with adaptive quality/frame rate and
-16 kHz mono PCM16 after original King DSP. Textured scenes may force lower video
-quality. A normal ten-peer degree-three flood sends 21 copies per origin;
+Audio is 16 kHz mono PCM16 after original King DSP. Fixed quality does not imply
+a fixed encoded bitrate. A normal ten-peer degree-three flood sends 21 copies per origin;
 calculated application audio upload alone is about 11.6 Mbps per client before
 video and network headers. Local success is not a ten-device bandwidth promise.
 
