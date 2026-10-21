@@ -1,0 +1,21 @@
+{
+  "revision": "1c438d82",
+  "source_root": "demo/video-chat/backend-king-php",
+  "files": {
+    "domain/realtime/realtime_presence.php": {
+      "sha256": "19de92ce485c445ad14e293cb764ff6bb689da5576075cad1477bd1fb7f9dde9"
+    },
+    "domain/realtime/realtime_signaling.php": {
+      "sha256": "0f9370f624beaf37025d5e65931e8e39263411039d2f96a4a27eea9a90d8ca39"
+    },
+    "domain/realtime/realtime_gossipmesh.php": {
+      "sha256": "5510cc3979c35cbea65a29976489c08dc30bc5617df4ba04ead5a7844e777143"
+    },
+    "support/error_envelope.php": {
+      "sha256": "e416839fc94bf883b2db51d39292e968273d87a6627749c18c1c82142b019e2a"
+    },
+    "support/auth_rbac.php": {
+      "sha256": "ad3941432868af1cd897b004d218e2783620d79663e482ef17adb1b7435cbc67"
+    }
+  }
+}

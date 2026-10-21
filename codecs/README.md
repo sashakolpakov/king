@@ -1,13 +1,37 @@
-# Preserved KingRT codec work
+# Original KingRT codecs
 
-These sources come from `sashakolpakov/king`, commit `1c438d82`, under the
-repository MIT license. `native/` contains the WLVC wavelet, motion, entropy,
-quantization, audio, and segmentation implementations. `reference/` retains
-the TypeScript transform and Kalman mathematics. `wlvc.js` and `wlvc.wasm`
-are the matching upstream generated artifacts.
+`native/` contains the original C++ WLVC wavelet, motion, quantization, entropy,
+audio DSP and segmentation sources from `sashakolpakov/king` revision `1c438d82`.
+Their mathematics are unchanged and are now in the calling runtime dependency
+path. `reference/` preserves the original TypeScript transform/Kalman sources.
 
-The calling app currently uses browser VP8 and a JPEG compatibility path,
-with PCM16 audio. These standalone codec sources are retained for further
-codec integration; the old SFU, PHP extension, and deployment system are
-absent from the application. The preserved codecs are not part of the
-runtime dependency graph or an assertion of a verified WLVC media path.
+Video uses the actual native `Encoder` / `Decoder` through WebAssembly, not
+browser VP8 or JPEG. `src/codecs/king-video.js` validates the real WLVC v2 header
+and RLE planes before crossing the native allocation boundary. A bounded worker
+owns one encoder and up to nine remote decoders per browser. Native output is
+copied before the next call can reuse its memory.
+
+Audio uses the actual native `AudioProcessor`: noise gate, RMS compressor and
+limiter. This source processes float PCM; it does not define a compressed audio
+packet codec. The app explicitly transports its processed output as mono 16 kHz
+PCM16 within original King encrypted/IIBIN envelopes.
+
+`wlvc.wasm` remains byte-identical to the upstream generated WASM. The matching
+JavaScript glue was regenerated from those same sources with dynamic JavaScript
+compilation disabled, so it works under strict CSP without `unsafe-eval`.
+`wlvc-build.json` records exact source, compiler, flags and output hashes.
+Reproduce the build with the recorded Emscripten toolchain:
+
+```sh
+node scripts/build-wlvc.mjs
+```
+
+The original codec's current implemented frame mode is Haar/YUV/RLE. Advanced
+constructor enum values alone do not establish implementations of other modes.
+The wrapper rejects unsupported modes, malformed runs, unaligned dimensions,
+quality 100's zero quantization step and delta frames without a valid reference.
+The calling profile is 320×192, not the misaligned 320×180 prototype geometry.
+
+Tests exercise the shipped WASM, actual moving frames, pixel quality, native
+state reset, key/delta metadata, owned outputs, malformed inputs and lifecycle.
+There is no silent replacement codec when load, ABI or decoding fails.

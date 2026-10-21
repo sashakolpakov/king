@@ -1,0 +1,54 @@
+--- a/include/client/session.h
++++ b/include/client/session.h
+@@ -75,6 +75,8 @@
+     zend_long config_autoscale_max_nodes;
+     zend_long config_http2_max_concurrent_streams;
+     zend_long config_websocket_default_max_payload_size;
++    zend_long config_websocket_default_max_queued_messages;
++    zend_long config_websocket_default_max_queued_bytes;
+     zend_long config_websocket_default_ping_interval_ms;
+     zend_long config_websocket_handshake_timeout_ms;
+     zend_long config_mcp_default_request_timeout_ms;
+--- a/src/client/session/state/init.inc
++++ b/src/client/session/state/init.inc
+@@ -150,6 +150,10 @@
+     session->http_enable_early_hints = king_app_protocols_config.http_enable_early_hints;
+     session->config_websocket_default_max_payload_size =
+         king_app_protocols_config.websocket_default_max_payload_size;
++    session->config_websocket_default_max_queued_messages =
++        king_app_protocols_config.websocket_default_max_queued_messages;
++    session->config_websocket_default_max_queued_bytes =
++        king_app_protocols_config.websocket_default_max_queued_bytes;
+     session->config_websocket_default_ping_interval_ms =
+         king_app_protocols_config.websocket_default_ping_interval_ms;
+     session->config_websocket_handshake_timeout_ms =
+--- a/src/client/session/state/config.inc
++++ b/src/client/session/state/config.inc
+@@ -23,6 +23,10 @@
+     session->http_enable_early_hints = cfg->app_protocols.http_enable_early_hints;
+     session->config_websocket_default_max_payload_size =
+         cfg->app_protocols.websocket_default_max_payload_size;
++    session->config_websocket_default_max_queued_messages =
++        cfg->app_protocols.websocket_default_max_queued_messages;
++    session->config_websocket_default_max_queued_bytes =
++        cfg->app_protocols.websocket_default_max_queued_bytes;
+     session->config_websocket_default_ping_interval_ms =
+         cfg->app_protocols.websocket_default_ping_interval_ms;
+     session->config_websocket_handshake_timeout_ms =
+--- a/src/server/websocket.c
++++ b/src/server/websocket.c
+@@ -378,6 +378,14 @@
+         session->config_websocket_default_max_payload_size > 0
+             ? session->config_websocket_default_max_payload_size
+             : 16777216;
++    state->max_queued_messages =
++        session->config_websocket_default_max_queued_messages > 0
++            ? session->config_websocket_default_max_queued_messages
++            : 64;
++    state->max_queued_bytes =
++        session->config_websocket_default_max_queued_bytes > 0
++            ? session->config_websocket_default_max_queued_bytes
++            : 67108864;
+     state->ping_interval_ms =
+         session->config_websocket_default_ping_interval_ms > 0
+             ? session->config_websocket_default_ping_interval_ms

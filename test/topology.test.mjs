@@ -1,8 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildTopology, edgeKey, isConnected } from '../shared/topology.mjs';
-import { MeshClient } from '../src/mesh.js';
-import { KIND, parsePacket } from '../src/packet.js';
 
 function verify(graph, exclusions = new Set()) {
   for (const [id, neighbors] of graph) {
@@ -147,43 +145,4 @@ test('connectivity repair can exceed the soft target when four branches require 
   assert.ok(isConnected(graph));
   assert.equal(graph.get(ids[0]).size, 4, 'the soft chord target cannot prevent the necessary fourth bridge');
   assert.equal(isConnected(buildTopology(ids, { failedEdges, maxDegree: 3 })), false, 'a hard cap of three cannot connect this physical tree');
-});
-
-test('ten degree-three gossip peers deliver every origin with exactly twenty-one sends each', () => {
-  const deliveries = [], transmissions = new Map();
-  const nodes = Array.from({ length: 10 }, (_, index) => {
-    const mesh = new MeshClient();
-    mesh.id = `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`;
-    mesh.wantConnected = true;
-    mesh.delivered = new Map();
-    mesh.media = { receive: frame => mesh.delivered.set(frame.origin, (mesh.delivered.get(frame.origin) || 0) + 1) };
-    return mesh;
-  });
-  const graph = buildTopology(nodes.map(node => node.id), { targetDegree: 3, preferredChordDistance: 5 });
-  const byId = new Map(nodes.map(node => [node.id, node]));
-  for (const node of nodes) {
-    node.peers = new Map(nodes.filter(peer => peer !== node).map(peer => [peer.id, { id: peer.id }]));
-    for (const id of graph.get(node.id)) {
-      node.neighbors.add(id);
-      node.links.set(id, { channel: { readyState: 'open', bufferedAmount: 0, send: buffer => {
-        deliveries.push({ from: node.id, to: byId.get(id), buffer: buffer.slice(0) });
-      } } });
-    }
-    assert.equal(node.links.size, 3);
-    node.publish({ kind: KIND.OPUS, payload: new Uint8Array(120), sampleRate: 16000 });
-  }
-  // Count originating and forwarded packets using the actual MeshClient path.
-  for (let index = 0; index < deliveries.length; index++) {
-    assert.ok(index < 500, 'first-copy suppression terminates forwarding');
-    const { from, to, buffer } = deliveries[index];
-    const origin = parsePacket(buffer).origin;
-    transmissions.set(origin, (transmissions.get(origin) || 0) + 1);
-    to.receivePacket(from, buffer);
-  }
-  assert.equal(deliveries.length, 210);
-  for (const node of nodes) {
-    assert.equal(transmissions.get(node.id), 21);
-    assert.equal(node.delivered.size, 9);
-    for (const [origin, count] of node.delivered) { assert.notEqual(origin, node.id); assert.equal(count, 1); }
-  }
 });

@@ -3,14 +3,17 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { createHost } from '../server/host.mjs';
+import { resolvePhpRuntime } from '../desktop/runtime.cjs';
 
 test('local STUN recovers decoded mesh A/V when two sandboxed Chrome profiles withhold host candidates', { timeout: 55_000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'kingrt-stun-browser-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const lan = Object.values(networkInterfaces()).flat().find(value => value?.family === 'IPv4' && !value.internal)?.address || '127.0.0.1';
-  const head = await createHost({ host: '0.0.0.0', port: 0, httpsPort: 0, dataDir: join(root, 'tls'), lanAddresses: [lan] });
+  const runtime = resolvePhpRuntime({ packaged: false, root: fileURLToPath(new URL('../', import.meta.url)) });
+  const head = await createHost({ ...runtime, host: '0.0.0.0', port: 0, httpsPort: 0, dataDir: join(root, 'tls'), lanAddresses: [lan] });
   await head.start(); t.after(() => head.stop());
   const config = await fetch(`http://127.0.0.1:${head.address().port}/api/config`).then(result => result.json());
   assert.deepEqual(config.iceServers, [{ urls: [`stun:${lan}:${head.stunAddress().port}`] }]);
@@ -76,8 +79,10 @@ test('local STUN recovers decoded mesh A/V when two sandboxed Chrome profiles wi
     const { mesh, frames } = window.__stunProof;
     return { origin: location.origin, diagnostics: mesh.diagnostics(), transport: await mesh.getTransportStats(), renderedFrames: frames() };
   })));
+  const health = await fetch(`http://127.0.0.1:${head.address().port}/health`).then(result => result.json());
+  assert.equal(health.socketRuntime, 'king'); assert.equal(health.kingExtensionUsed, true);
   const proof = { completed: new Date().toISOString(), scope: 'Two isolated Chrome processes on one physical computer; synthetic media; restrictive profile preference',
-    sandbox: true, externalServices: false, browser: contexts[0].browser().version(), baseline, peers, errors };
+    sandbox: true, externalServices: false, browser: contexts[0].browser().version(), health, baseline, peers, errors };
   await mkdir('test-results', { recursive: true });
   await writeFile('test-results/stun-restricted-profile-proof.json', JSON.stringify(proof, null, 2));
   console.log('STUN_RESTRICTED_PROFILE_PROOF', JSON.stringify({ baseline, peers: peers.map(peer => ({ channels: peer.diagnostics.stats.channels, decodedAudio: peer.diagnostics.stats.decodedAudio,
@@ -85,12 +90,22 @@ test('local STUN recovers decoded mesh A/V when two sandboxed Chrome profiles wi
     candidates: peer.diagnostics.links.map(link => link.candidates), transport: peer.transport })), errors }));
   if (failure) throw failure;
   assert.deepEqual(errors, []);
+  assert.ok(peers.reduce((sum, peer) => sum + (peer.diagnostics.links[0]?.candidates.localTypes.srflx || 0), 0) >= 1,
+    'local discovery must produce an advertised server-reflexive candidate');
   for (const peer of peers) {
     assert.equal(peer.diagnostics.links.length, 1);
-    assert.ok(peer.diagnostics.links[0].candidates.localTypes.srflx >= 1);
     assert.equal(peer.diagnostics.links[0].candidates.localTypes.host ?? 0, 0);
-    assert.ok(peer.transport.links[0].selected);
-    assert.ok(peer.transport.links[0].bytesSent > 0 && peer.transport.links[0].bytesReceived > 0);
+    assert.equal(peer.diagnostics.links[0].candidates.remoteTypes.host ?? 0, 0);
+    const selected = peer.transport.links[0];
+    assert.ok(selected.selected);
+    // The inbound endpoint can connect through a peer-reflexive candidate
+    // before advertising one of its own. Verify the actual selected pair,
+    // rather than requiring redundant candidate events from both endpoints.
+    assert.ok(['srflx', 'prflx'].includes(selected.localCandidateType));
+    assert.ok(['srflx', 'prflx'].includes(selected.remoteCandidateType));
+    assert.ok([selected.localCandidateType, selected.remoteCandidateType].includes('srflx'));
+    assert.equal(selected.protocol, 'udp');
+    assert.ok(selected.bytesSent > 0 && selected.bytesReceived > 0);
     assert.ok(peer.diagnostics.stats.audioLevel > 0.001, 'decoded remote synthetic audio has measurable RMS');
   }
   await Promise.all(pages.map(page => page.evaluate(async () => {

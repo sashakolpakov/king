@@ -6,14 +6,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { installSyntheticPeer } from './synthetic-peer.mjs';
 
 const root = resolve(import.meta.dirname, '..');
-const isId = value => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+const isId = value => /^[1-9][0-9]{0,14}$/.test(value) && Number.isSafeInteger(Number(value));
 const session = JSON.parse(await readFile(join(root, '.kingrt/live-session.json'), 'utf8'));
 const endpoint = new URL(process.env.KINGRT_SWARM_URL || session.local);
 if (!process.env.KINGRT_SWARM_URL) endpoint.searchParams.set('room', 'sputnik-local');
 const room = endpoint.searchParams.get('room');
 if (!['http:', 'https:'].includes(endpoint.protocol) || !/^[a-zA-Z0-9_-]{1,80}$/.test(room || '')) throw new Error('Set KINGRT_SWARM_URL to the current browser room URL');
 const baselineIds = (process.env.KINGRT_SWARM_EXPECTED_IDS || '').split(',').map(value => value.trim()).filter(Boolean);
-if (baselineIds.length !== 2 || new Set(baselineIds).size !== 2 || !baselineIds.every(isId)) throw new Error('KINGRT_SWARM_EXPECTED_IDS must contain the current human UUID and seed Sputnik UUID, separated by a comma');
+if (baselineIds.length !== 2 || new Set(baselineIds).size !== 2 || !baselineIds.every(isId)) throw new Error('KINGRT_SWARM_EXPECTED_IDS must contain the current numeric human ID and seed Sputnik ID, separated by a comma');
 const [humanId, seedId] = baselineIds;
 const stamp = new Date().toISOString().replace(/[:.]/g, '-');
 const directory = resolve(process.env.KINGRT_SWARM_DIRECTORY || join(root, 'test-results', `swarm-${stamp}`));
@@ -27,8 +27,8 @@ let consumed = 0, stopping = false, reading = false, controlTimer, maxTimer;
 const proof = { started: new Date().toISOString(), status: 'waiting', scope: 'One Mac; up to three additional sandboxed Chrome processes. At ten participants, eight owned synthetic receivers plus the seed log are instrumented; the human receiver is not instrumented by this harness.',
   room, url: endpoint.href, baselineIds: { human: humanId, seed: seedId }, controls: controlPath,
   requiredOperatorPreflight: 'Verify the real human alone before starting the existing seed; this harness validates the later human-plus-seed roster, not the earlier human-only stage.',
-  syntheticAudio: 'Silent generated input using the negotiated room codec; no microphone capture or recording',
-  videoTargets: { threeParticipantVP8FPS: 12, tenParticipantVP8FPS: 8, jpegMaxFPS: 8, reportOnly: true },
+  syntheticAudio: 'Silent generated input through original King DSP/PCM16; no microphone capture or recording',
+  videoTargets: { threeParticipantWLVCFPS: 12, tenParticipantWLVCFPS: 8, reportOnly: true },
   qualityGates: { realCompletedAudioBuffersPerSecond: 18, decodedVideoFPS: 4, renderedVideoFPS: 4, concealmentCountsAsRealAudio: false },
   stages: [], recovery: {}, pageErrors, sourceChanges: false };
 const record = value => { if (!log.writableEnded) log.write(JSON.stringify({ at: Date.now(), ...value }) + '\n'); };
@@ -155,9 +155,8 @@ function cpuDeltas(start, end) {
       scope: 'Only processes owned by this harness Chrome instance; excludes the human browser, seed Chrome, head, and other applications', lowerBoundIfProcessesExited: exited > 0 };
   });
 }
-function nominalVideoFPS(participants, codec) {
-  const fps = participants >= 7 ? 8 : participants >= 5 ? 10 : 12;
-  return codec === 'jpeg' ? Math.min(8, fps) : fps;
+function nominalVideoFPS(participants) {
+  return participants >= 7 ? 8 : participants >= 4 ? 10 : 12;
 }
 function receiverDelta(start, end, ids) {
   check(start?.id === end?.id && start?.diagnostics, `Receiver ${end?.id || 'unknown'} changed identity or has no starting snapshot during measurement`);

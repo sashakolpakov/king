@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
+const { inspectRuntime } = require('./runtime.cjs');
 
 const root = path.resolve(__dirname, '..');
 const sourceMetadata = JSON.parse(fs.readFileSync(path.join(root, 'package.json')));
@@ -16,9 +17,19 @@ function sourceFiles(directory) {
 }
 const expected = [
   ...['server', 'src', 'public', 'shared'].flatMap(sourceFiles),
-  ...['main.cjs', 'preload.cjs', 'dashboard.html', 'dashboard.css', 'dashboard.js'].map(file => `desktop/${file}`),
-  ...sourceFiles('desktop/assets'), 'LICENSE',
+  ...['main.cjs', 'preload.cjs', 'dashboard.html', 'dashboard.css', 'dashboard.js', 'runtime.cjs', 'runtime/lock.json'].map(file => `desktop/${file}`),
+  ...sourceFiles('desktop/assets'), 'codecs/wlvc.js', 'codecs/wlvc.wasm', 'codecs/wlvc-build.json', 'LICENSE',
 ];
+const git = fs.existsSync(path.join(root, '.kingrt', 'repository.git')) ? path.join(root, 'scripts', 'git') : 'git';
+const revision = spawnSync(git, ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' });
+const status = spawnSync(git, ['status', '--porcelain'], { cwd: root, encoding: 'utf8' });
+if (revision.status !== 0 || status.status !== 0) throw new Error('Cannot record packaged source revision. Build from the complete source checkout.');
+const source = {
+  commit: revision.stdout.trim(),
+  dirty: Boolean(status.stdout.trim()),
+  status: status.stdout.trim().split('\n').filter(Boolean),
+  files: Object.fromEntries([...expected, 'package.json'].sort().map(file => [file, digest(fs.readFileSync(path.join(root, file)))])),
+};
 const candidates = [
   ['mac-arm64', 'dist/mac-arm64/KingRT.app/Contents/Resources/app.asar'],
   ['mac-x64', 'dist/mac/KingRT.app/Contents/Resources/app.asar'],
@@ -39,14 +50,27 @@ for (const [platform, archive] of candidates) {
   const changedMetadata = ['name', 'productName', 'version', 'description', 'homepage', 'desktopName', 'main', 'dependencies']
     .filter(field => JSON.stringify(metadata[field]) !== JSON.stringify(sourceMetadata[field]));
   const dependencies = ['ws', 'selfsigned'].map(name => ({ name, included: files.includes(`/node_modules/${name}/package.json`) }));
+  const resources = path.dirname(absolute);
+  const runtimePlatform = platform.startsWith('mac-') ? 'darwin' : platform.startsWith('windows-') ? 'win32' : 'linux';
+  const runtimeArch = platform.endsWith('arm64') ? 'arm64' : 'x64';
+  let runtime;
+  try {
+    const inspected = inspectRuntime(path.join(resources, 'php-runtime'), { platform: runtimePlatform, arch: runtimeArch });
+    const expectedPhp = sourceFiles('server/php').filter(file => file.endsWith('.php') || file.endsWith('/provenance.json') || file === 'server/php/README.md' || file.startsWith('server/php/native/'));
+    const changedPhp = expectedPhp.filter(file => {
+      const extracted = path.join(resources, 'php-head', file.slice('server/php/'.length));
+      return !fs.existsSync(extracted) || digest(fs.readFileSync(extracted)) !== digest(fs.readFileSync(path.join(root, file)));
+    });
+    runtime = { valid: changedPhp.length === 0, manifest: path.relative(root, path.join(resources, 'php-runtime', 'manifest.json')), files: inspected.manifest.files, phpVersion: inspected.manifest.php.version, kingSourceCommit: inspected.manifest.king.sourceCommit, changedPhp, inspectedPhpFiles: expectedPhp.length };
+  } catch (error) { runtime = { valid: false, error: error.message }; }
   let signature;
   if (process.platform === 'darwin' && platform.startsWith('mac-')) {
     const appPath = path.resolve(path.dirname(absolute), '..', '..');
     const checked = spawnSync('codesign', ['--verify', '--deep', '--strict', appPath], { encoding: 'utf8' });
     signature = { verified: checked.status === 0, ...(checked.status === 0 ? {} : { error: checked.stderr.trim() }) };
   }
-  const valid = !missing.length && !changed.length && !changedMetadata.length && !forbidden.length && dependencies.every(item => item.included) && metadata.main === 'desktop/main.cjs' && signature?.verified !== false;
-  packages.push({ platform, archive, valid, inspectedFiles: expected.length, missing, changed, changedMetadata, forbidden, dependencies, entry: metadata.main, ...(signature ? { signature } : {}) });
+  const valid = !missing.length && !changed.length && !changedMetadata.length && !forbidden.length && dependencies.every(item => item.included) && metadata.main === 'desktop/main.cjs' && signature?.verified !== false && runtime.valid;
+  packages.push({ platform, archive, valid, inspectedFiles: expected.length, missing, changed, changedMetadata, forbidden, dependencies, runtime, entry: metadata.main, ...(signature ? { signature } : {}) });
 }
 if (!packages.length) throw new Error('No packaged applications found in dist/. Build an installer first.');
 const installers = fs.readdirSync(path.join(root, 'dist')).filter(file => /\.(exe|dmg|zip|AppImage|deb)$/.test(file)).map(file => {
@@ -56,11 +80,13 @@ const installers = fs.readdirSync(path.join(root, 'dist')).filter(file => /\.(ex
 });
 const proof = {
   checkedAt: new Date().toISOString(),
+  source,
   packages,
   installers,
   limits: 'Archive content verification does not prove installation, OS trust or runtime behavior on another operating system.',
 };
 fs.mkdirSync(path.join(root, 'test-results'), { recursive: true });
+fs.writeFileSync(path.join(root, 'test-results', 'packaging-source-snapshot.json'), JSON.stringify(source, null, 2) + '\n');
 fs.writeFileSync(path.join(root, 'test-results', 'packaging-proof.json'), JSON.stringify(proof, null, 2) + '\n');
 console.log(JSON.stringify(proof, null, 2));
 if (packages.some(result => !result.valid)) process.exitCode = 1;

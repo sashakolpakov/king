@@ -1,11 +1,13 @@
 import { MediaRuntime } from './media.js';
-import { KIND, SeenPackets, FrameAssembler, fragmentFrame, parsePacket, forwardPacket, isPeerId, isAudioKind } from './packet.js';
-import { selectAudioCodec } from './codecs/opus.js';
+import { KIND, MAX_TTL, SeenPackets, FrameAssembler, GossipPacketEncoder, fragmentMessages, parsePacket, packetFromMessage, isPeerId, isAudioKind } from './packet.js';
+import { GossipSender } from './gossip-sender.js';
+import { KingGossipController } from './kingrt/runtime.js';
+import { computeTtl } from './kingrt/gossip.js';
+import { createKingGossipSecurity } from './security/gossip.js';
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
-const MAX_BUFFER = 256 * 1024;
-export const RUNTIME_VERSION = 'core-v3-opus';
+export const RUNTIME_VERSION = 'kingrt-php-wlvc-iibin-v1';
 const rtcError = error => {
   const message = String(error?.message || '').split(/[\r\n]/, 1)[0].slice(0, 240);
   return { reason: error?.name || 'RTCError', message: /(?:^|\s)(?:v=0|a=|m=)|candidate:/i.test(message) ? 'RTC operation failed; signaling text omitted' : message };
@@ -14,12 +16,6 @@ const candidateType = candidate => {
   const value = candidate?.type || /(?:^|\s)typ\s+(host|srflx|prflx|relay)(?:\s|$)/.exec(candidate?.candidate || '')?.[1];
   return ['host', 'srflx', 'prflx', 'relay'].includes(value) ? value : 'unknown';
 };
-export function normalizeCapabilities(value) {
-  if (!value || typeof value.vp8 !== 'boolean' || value.audio?.pcm !== true) return null;
-  const encode = value.audio.opus?.encode, decode = value.audio.opus?.decode;
-  if (![encode, decode].every(rates => Array.isArray(rates) && rates.length <= 2 && new Set(rates).size === rates.length && rates.every(rate => rate === 16000 || rate === 48000))) return null;
-  return { vp8: value.vp8, audio: { pcm: true, opus: { encode: [...encode].sort(), decode: [...decode].sort() } } };
-}
 export function summarizeDescription(description) {
   if (!description || typeof description.sdp !== 'string') return null;
   const lines = description.sdp.split(/\r?\n/);
@@ -45,7 +41,8 @@ export class MeshClient extends EventTarget {
     this.neighbors = new Set();
     this.seen = new SeenPackets();
     this.assembler = new FrameAssembler();
-    this.sequences = { audio: 0, video: 0, presence: 0 };
+    this.packetEncoder = new GossipPacketEncoder();
+    this.sequences = { audio: 0, video: 0, presence: 0, control: 0, chat: 0 };
     this.stats = { receivedAudio: 0, receivedVideo: 0, forwarded: 0, sentBytes: 0, receivedBytes: 0, dropped: 0, neighbors: 0, channels: 0, participants: 0, decodedAudio: 0, decodedVideo: 0 };
     this.repairTimes = new Map();
     this.repairFailures = new Map();
@@ -56,7 +53,6 @@ export class MeshClient extends EventTarget {
     this.diagnosticTimes = new Map();
     this.diagnosticCounts = {};
     this.session = 0;
-    this.joinCapabilities = false;
     this.sendQuality = { videoDropped: 0, audioDropped: 0 };
   }
 
@@ -97,11 +93,15 @@ export class MeshClient extends EventTarget {
         localDescription: summarizeDescription(record.pc.localDescription), remoteDescription: summarizeDescription(record.pc.remoteDescription),
         candidates: record.ice ? { ...record.ice, localTypes: { ...record.ice.localTypes }, remoteTypes: { ...record.ice.remoteTypes } } : null,
         channelState: record.channel?.readyState || null, bufferedAmount: record.channel?.bufferedAmount ?? 0,
+        sendQueue: record.sender?.diagnostics() ?? null,
         ageMs: Date.now() - record.created })),
       peers: [...this.peers.values()].map(peer => ({ id: peer.id, microphone: peer.microphone, camera: peer.camera,
         muted: this.isPeerMuted(peer.id),
         lastPresenceAt: peer.lastSeen ?? null, lastRenderedAt: this.renderTimes.get(peer.id) ?? null })),
       media: this.media?.diagnostics() ?? null,
+      protocol: { data: 'kingrt-iibin', routing: 'KingRT GossipController', head: 'php',
+        serializedPackets: this.packetEncoder.misses || 0, reusedPacketSerializations: this.packetEncoder.hits || 0 },
+      security: this.security?.diagnostics() ?? null,
       recent: this.diagnosticHistory.slice(-40),
     };
   }
@@ -156,7 +156,7 @@ export class MeshClient extends EventTarget {
     if (!this.media) return;
     const pressure = this.sendQuality;
     this.sendQuality = { videoDropped: 0, audioDropped: 0 };
-    pressure.maxBufferedAmount = Math.max(0, ...[...this.links.values()].filter(record => record.channel?.readyState === 'open').map(record => record.channel.bufferedAmount));
+    pressure.maxBufferedAmount = Math.max(0, ...[...this.links.values()].filter(record => record.channel?.readyState === 'open').map(record => record.channel.bufferedAmount + (record.sender?.queuedBytes || 0)));
     this.media.updateSendPressure(pressure);
     if (this.qualitySample) return;
     const token = { session: this.session, media: this.media };
@@ -174,7 +174,7 @@ export class MeshClient extends EventTarget {
     if (!stream || typeof stream.getTracks !== 'function') throw new TypeError('A local media stream is required');
     const endpoint = new URL(url, location.href);
     endpoint.protocol = endpoint.protocol === 'https:' || endpoint.protocol === 'wss:' ? 'wss:' : 'ws:';
-    endpoint.pathname = '/signal'; endpoint.search = ''; endpoint.hash = '';
+    endpoint.pathname = '/ws'; endpoint.search = ''; endpoint.hash = '';
     this.url = endpoint.href;
     this.room = room;
     this.name = name;
@@ -183,7 +183,7 @@ export class MeshClient extends EventTarget {
     const session = this.session;
     this.reconnectAttempt = 0;
     this.stats = { receivedAudio: 0, receivedVideo: 0, forwarded: 0, sentBytes: 0, receivedBytes: 0, dropped: 0, neighbors: 0, channels: 0, participants: 0, decodedAudio: 0, decodedVideo: 0 };
-    this.sequences = { audio: 0, video: 0, presence: 0 };
+    this.sequences = { audio: 0, video: 0, presence: 0, control: 0, chat: 0 };
     this.media = new MediaRuntime({
       onEncoded: frame => this.publish(frame),
       onFrame: (peerId, frame) => {
@@ -192,14 +192,14 @@ export class MeshClient extends EventTarget {
       },
       onError: message => this.emit('error', { message }),
       onStats: () => this.emitStats(),
-      onCapabilities: () => { this.chooseAudioCodec(); this.chooseVideoCodec(); this.publishCapabilities(); this.publishPresence(); },
+      onCapabilities: () => this.publishPresence(),
       onDiagnostic: (event, detail) => this.diagnostic(event, detail, 5000),
     });
     this.setState('connecting', 'Starting camera and microphone');
     try {
       await this.media.start(stream);
       if (session !== this.session || !this.wantConnected) throw new DOMException('Joining the room was canceled', 'AbortError');
-      await this.discoverCapabilities(session);
+      await this.bootstrapSession(session);
       if (session !== this.session || !this.wantConnected) throw new DOMException('Joining the room was canceled', 'AbortError');
       this.lastConnectionCheck = Date.now(); this.repairGraceUntil = 0;
       this.statsTimer = setInterval(() => {
@@ -226,8 +226,13 @@ export class MeshClient extends EventTarget {
   connect(session, refreshCapabilities = false) {
     if (!this.wantConnected || session !== this.session) return;
     if (refreshCapabilities) {
-      this.discoverCapabilities(session).then(() => {
+      this.bootstrapSession(session).then(() => {
         if (this.wantConnected && session === this.session) this.connect(session);
+      }).catch(error => {
+        if (!this.wantConnected || session !== this.session) return;
+        const delay = Math.min(10000, 500 * 2 ** Math.min(this.reconnectAttempt++, 5));
+        this.diagnostic('session-retry', { reason: error.name || 'head-unavailable', delayMs: delay }, 5000);
+        this.reconnectTimer = setTimeout(() => this.connect(session, true), delay);
       });
       return;
     }
@@ -236,9 +241,6 @@ export class MeshClient extends EventTarget {
     this.socket = socket;
     socket.onopen = () => {
       if (socket !== this.socket || !this.wantConnected) { socket.close(); return; }
-      const capabilities = this.joinCapabilities ? this.localCapabilities() : null;
-      this.lastCapabilitiesSent = capabilities ? JSON.stringify(capabilities) : null;
-      this.sendSignal({ type: 'join', room: this.room, name: this.name, protocol: 2, ...(capabilities ? { capabilities } : {}) });
       this.diagnostic('signaling-open');
     };
     socket.onmessage = ({ data }) => {
@@ -253,7 +255,8 @@ export class MeshClient extends EventTarget {
       this.diagnostic('signaling-close', { code: event.code });
       for (const id of [...this.links.keys()]) this.closeLink(id);
       for (const id of this.peers.keys()) this.media?.removePeer(id);
-      this.peers.clear(); this.neighbors.clear(); this.id = null;
+      this.peers.clear(); this.neighbors.clear(); this.id = null; this.gossip?.dispose(); this.gossip = null; this.seen.clear(); this.assembler.clear();
+      this.security?.updateParticipants([]).catch(() => {});
       this.emitPeers();
       if (!this.wantConnected || session !== this.session) return;
       if (event.code === 1008 || event.code === 4000 || event.code === 4003) {
@@ -273,102 +276,124 @@ export class MeshClient extends EventTarget {
 
   sendSignal(message) {
     if (this.socket?.readyState !== WebSocket.OPEN || this.socket.bufferedAmount >= 256 * 1024) return false;
-    try { this.socket.send(JSON.stringify(message)); return true; }
+    let outbound = message;
+    if (message.type === 'signal') {
+      const type = message.description ? message.description.type : 'ice';
+      outbound = { type: `call/${type}`, target_user_id: Number(message.to), payload: {
+        kind: `webrtc_${type}`, runtime_path: 'gossipmesh', room_id: this.room, link_generation: message.link,
+        ...(message.description ? { sdp: message.description } : { candidate: message.candidate }),
+      } };
+    } else if (message.type === 'repair') {
+      outbound = { type: 'gossip/topology-repair/request', lane: 'ops', payload: {
+        kind: 'gossip_topology_repair_request', room_id: this.room, call_id: this.callId, peer_id: this.id,
+        lost_peer_id: message.peer, lost_neighbor_peer_id: message.peer, reason: 'link_failed',
+      } };
+    } else if (message.type === 'leave') outbound = { type: 'room/leave' };
+    try { this.socket.send(JSON.stringify(outbound)); return true; }
     catch { this.diagnostic('signaling-send-error', { reason: 'socket-send' }, 5000); return false; }
   }
 
-  localCapabilities() { return normalizeCapabilities(this.media?.capabilities); }
-
-  async discoverCapabilities(session) {
-    this.joinCapabilities = false;
+  async bootstrapSession(session) {
+    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(this.room) || !this.name.trim() || this.name.length > 40) throw Error('Use a valid room and participant name');
+    const base = new URL(this.url); base.protocol = base.protocol === 'wss:' ? 'https:' : 'http:'; base.search = ''; base.hash = '';
     const controller = new AbortController(); this.configAbort = controller;
-    const timer = setTimeout(() => controller.abort(), 1500);
+    const timer = setTimeout(() => controller.abort(), 10000);
+    const request = async (path, options = {}) => {
+      const response = await fetch(new URL(path, base), { ...options, signal: controller.signal, cache: 'no-store' });
+      const body = await response.json();
+      if (!response.ok || body.status && body.status !== 'ok') throw Error(body.error?.message || body.message || body.error || 'KingRT PHP session could not be started');
+      if (session !== this.session || !this.wantConnected) throw new DOMException('Joining the room was canceled', 'AbortError');
+      return body;
+    };
     try {
-      const endpoint = new URL(this.url); endpoint.protocol = endpoint.protocol === 'wss:' ? 'https:' : 'http:'; endpoint.pathname = '/api/config';
-      const response = await fetch(endpoint, { signal: controller.signal, cache: 'no-store' });
-      if (response.ok) {
-        const config = await response.json();
-        if (session === this.session && this.wantConnected) this.joinCapabilities = config.joinCapabilities === true;
-      }
-    } catch { /* Older heads accept the original join and gossip capabilities. */ }
-    finally { clearTimeout(timer); if (this.configAbort === controller) this.configAbort = null; }
+      const config = await request('/api/config');
+      if (config.protocol !== 'kingrt-php-iibin' || config.protectedMediaRequired !== true) throw Error('This call requires the KingRT PHP/IIBIN host');
+      this.iceServers = Array.isArray(config.iceServers) ? config.iceServers : [];
+      const resolved = await request(`/api/calls/resolve/${encodeURIComponent(this.room)}`);
+      const callId = resolved.result?.call?.id;
+      if (typeof callId !== 'string') throw Error('The KingRT PHP head did not resolve this call');
+      const boot = await request(`/api/call-access/${encodeURIComponent(callId)}/session`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ guest_name: this.name.trim() }) });
+      const result = boot.result, id = String(result?.user?.id || '');
+      if (!isPeerId(id) || result?.call?.id !== callId || result.call.room_id !== this.room || typeof result.session?.id !== 'string') throw Error('The KingRT PHP head returned an invalid scoped session');
+      this.admittedId = id; this.callId = callId; this.sessionToken = result.session.id;
+      const endpoint = new URL(this.url); endpoint.search = new URLSearchParams({ room: this.room, call_id: callId, session: this.sessionToken }); this.url = endpoint.href;
+      this.security?.close();
+      this.security = createKingGossipSecurity({ onSignal: (_target, signal) => this.publishControl(signal) });
+      await this.security.start({ callId, roomId: this.room, userId: Number(id) });
+      if (session !== this.session || !this.wantConnected) throw new DOMException('Joining the room was canceled', 'AbortError');
+    } finally { clearTimeout(timer); if (this.configAbort === controller) this.configAbort = null; }
   }
 
-  applyCapabilities(peer, value) {
-    const capabilities = normalizeCapabilities(value);
-    if (!capabilities) return false;
-    peer.capabilities = capabilities; peer.vp8 = capabilities.vp8; peer.audio = capabilities.audio;
-    return true;
-  }
-
-  publishCapabilities() {
-    if (!this.joinCapabilities || !this.id) return;
-    const capabilities = this.localCapabilities(), serialized = capabilities && JSON.stringify(capabilities);
-    if (!serialized || serialized === this.lastCapabilitiesSent) return;
-    if (this.sendSignal({ type: 'capabilities', capabilities })) this.lastCapabilitiesSent = serialized;
+  setupGossip() {
+    this.gossip?.dispose();
+    this.gossip = new KingGossipController(this.room, this.callId);
+    this.gossip.setDataLaneConfig({ enabled: true, mode: 'active', publish: true, receive: true, diagnosticsLabel: 'gossip_data_active' });
+    this.gossip.setDataTransport({ kind: 'rtc_datachannel', sendData: (target, message, from) => {
+      if (from === this.id) this.sendGossipTo(target, message);
+    } });
+    this.gossip.addPeer(this.id);
+    this.gossip.onDataMessage(delivery => {
+      const packet = packetFromMessage(delivery.message); if (!packet) return;
+      const frame = this.assembler.push(packet);
+      if (frame) this.consumeFrame(frame);
+    });
   }
 
   handleMessage(message) {
     if (!message || typeof message.type !== 'string') return;
-    if (message.type === 'welcome') {
-      if (message.protocol !== 2) {
-        const error = new Error('This coordinator uses an older app protocol. Update the host and refresh this page.');
-        this.initialJoin?.reject(error); this.initialJoin = null; this.emit('error', { message: error.message }); return;
-      }
-      if (!isPeerId(message.id)) throw new Error('Invalid participant ID');
-      this.id = message.id;
-      this.epoch = -1;
-      this.reconnectAttempt = 0;
-      this.joinCapabilities = message.joinCapabilities === true;
-      this.iceServers = Array.isArray(message.iceServers) ? message.iceServers : [];
-      this.reconcile(message);
-      this.publishCapabilities();
-      this.setState('joined', 'Connected to the room');
-      clearTimeout(this.joinTimeout);
-      this.initialJoin?.resolve({ id: this.id, room: this.room }); this.initialJoin = null;
-    } else if (message.type === 'topology') this.reconcile(message);
-    else if (message.type === 'capabilities') {
-      const peer = this.peers.get(message.id);
-      if (peer && this.applyCapabilities(peer, message.capabilities)) { this.chooseVideoCodec(); this.chooseAudioCodec(); this.emitPeers(); }
-    }
-    else if (message.type === 'signal') this.receiveSignal(message).catch(error => {
-      // Late messages belonging to closed edges are normal during repairs.
-      if (this.neighbors.has(message.from)) this.emit('error', { message: `Peer connection: ${error.message}` });
-    });
-    else if (message.type === 'error') {
-      const text = message.message || message.error || 'Room coordinator error';
-      this.emit('error', { message: text });
+    if (message.type === 'system/welcome') {
+      const id = String(message.auth?.user?.id || '');
+      if (!isPeerId(id) || id !== this.admittedId || message.call_context?.call_id !== this.callId || message.runtime?.head !== 'php' || message.runtime?.media_relay !== false) throw Error('Unexpected KingRT PHP welcome contract');
+      this.id = id; this.epoch = -1; this.reconnectAttempt = 0;
+      this.setupGossip();
+      this.setState('joined', 'Connected to the KingRT supervised gossip mesh');
+      clearTimeout(this.joinTimeout); this.initialJoin?.resolve({ id, room: this.room }); this.initialJoin = null;
+    } else if (message.type === 'room/snapshot') this.applyRoster(message);
+    else if (message.type === 'call/gossip-topology') this.reconcile(message.payload);
+    else if (['call/offer', 'call/answer', 'call/ice'].includes(message.type)) {
+      const payload = message.payload || {}, from = String(message.sender?.user_id || '');
+      this.receiveSignal({ from, link: payload.link_generation,
+        ...(message.type === 'call/ice' ? { candidate: payload.candidate } : { description: payload.sdp }),
+      }).catch(error => { if (this.neighbors.has(from)) this.emit('error', { message: `Peer connection: ${error.message}` }); });
+    } else if (message.type === 'system/error') {
+      const text = message.message || message.error?.message || message.code || 'KingRT PHP control error';
+      this.diagnostic('head-error', { reason: message.code || 'control-error' }, 5000);
+      if (!['stale_signal', 'not_neighbor'].includes(message.code)) this.emit('error', { message: text });
       if (this.initialJoin && !this.id) { this.initialJoin.reject(new Error(text)); this.initialJoin = null; clearTimeout(this.joinTimeout); }
-    } else if (message.type === 'ping') this.sendSignal({ type: 'pong' });
-    else if (message.type === 'reset' && this.neighbors.has(message.peer)) {
-      this.closeLink(message.peer); this.ensureLink(message.peer);
     }
   }
 
-  reconcile(message) {
-    if (!this.id || !Array.isArray(message.peers) || !Array.isArray(message.neighbors)) return;
-    if (Number.isFinite(message.epoch) && message.epoch < this.epoch) return;
-    this.epoch = message.epoch ?? this.epoch;
-    const nextPeers = new Map();
-    for (const value of message.peers.slice(0, 32)) {
-      if (!value || !isPeerId(value.id) || value.id === this.id) continue;
-      const previous = this.peers.get(value.id);
-      const peer = { ...previous, id: value.id, name: String(value.name || 'Guest').slice(0, 40) };
-      if (value.capabilities) this.applyCapabilities(peer, value.capabilities);
-      nextPeers.set(value.id, peer);
+  applyRoster(message) {
+    if (!this.id || message.room_id !== this.room || !Array.isArray(message.participants) || message.participants.length > 10) return;
+    const next = new Map();
+    for (const member of message.participants) {
+      const id = String(member.user?.id || ''); if (!isPeerId(id) || id === this.id) continue;
+      next.set(id, { ...this.peers.get(id), id, name: String(member.user.display_name || 'Guest').slice(0, 40) });
+      if (!this.gossip.getPeer(id)) this.gossip.addPeer(id);
     }
-    for (const id of this.peers.keys()) if (!nextPeers.has(id)) { this.media?.removePeer(id); this.assembler.removeOrigin(id); this.repairTimes.delete(id); this.repairFailures.delete(id); this.renderTimes.delete(id); }
-    this.peers = nextPeers;
-    this.neighbors = new Set(message.neighbors.filter(id => id !== this.id && this.peers.has(id)).slice(0, 4));
-    this.linkGenerations = new Map([...this.neighbors].map(id => [id, message.links?.[id]]));
+    for (const id of this.peers.keys()) if (!next.has(id)) {
+      this.media?.removePeer(id); this.assembler.removeOrigin(id); this.gossip.removePeer(id); this.closeLink(id);
+      for (const record of this.links.values()) record.sender?.removeOrigin(id);
+      this.repairTimes.delete(id); this.repairFailures.delete(id); this.renderTimes.delete(id);
+    }
+    this.peers = next; this.media?.setRoomSize(next.size + 1); this.emitPeers();
+    this.security?.updateParticipants([Number(this.id), ...[...next.keys()].map(Number)]).then(() => this.publishPresence()).catch(error => this.diagnostic('security-membership', { reason: error.message }, 5000));
+  }
+
+  reconcile(message) {
+    if (!this.id || !message || message.type !== 'topology_hint' || message.lane !== 'ops' || message.room_id !== this.room || message.call_id !== this.callId || message.peer_id !== this.id) return;
+    if (!Number.isSafeInteger(message.topology_epoch) || message.topology_epoch < this.epoch || !Array.isArray(message.neighbors) || message.neighbors.length > 4) return;
+    if (!message.neighbors.every(value => value.transport === 'rtc_datachannel' && value.codec === 'iibin' && this.peers.has(value.peer_id) && typeof value.link_generation === 'string' && value.link_generation.length <= 128)) return;
+    this.epoch = message.topology_epoch;
+    if (!Number.isInteger(message.ttl) || message.ttl < 1 || message.ttl > MAX_TTL) throw Error('The supervised gossip TTL is missing or invalid');
+    this.gossipTtl = message.ttl;
+    this.neighbors = new Set(message.neighbors.map(value => value.peer_id));
+    this.linkGenerations = new Map(message.neighbors.map(value => [value.peer_id, value.link_generation]));
+    this.gossip.applyTopologyHint(this.id, message);
     for (const [id, record] of this.links) if (!this.neighbors.has(id) || record.link !== this.linkGenerations.get(id)) this.closeLink(id);
     for (const id of this.neighbors) this.ensureLink(id);
-    this.media?.requestKeyFrame();
-    this.chooseVideoCodec();
-    this.chooseAudioCodec();
-    this.media?.setRoomSize(this.peers.size + 1);
-    this.emitPeers();
-    this.publishPresence();
+    this.media?.requestKeyFrame(); this.emitPeers();
+    this.security?.refresh().catch(() => {});
     this.diagnostic('topology', { epoch: this.epoch, participants: this.peers.size + 1, neighbors: this.neighbors.size, connected: message.connected !== false });
   }
 
@@ -412,11 +437,11 @@ export class MeshClient extends EventTarget {
     };
     pc.oniceconnectionstatechange = () => { if (!record.closed) this.diagnostic('ice-state', { peerId: id, iceConnectionState: pc.iceConnectionState }); };
     pc.ondatachannel = ({ channel }) => {
-      if (record.closed || record.channel) { channel.close(); return; }
+      if (record.closed || record.channel || channel.label !== 'king:gossipmesh:data') { channel.close(); return; }
       this.attachChannel(record, channel);
     };
-    if (this.id < id) {
-      this.attachChannel(record, pc.createDataChannel('king-media-v1', { ordered: false, maxRetransmits: 0 }));
+    if (Number(this.id) < Number(id)) {
+      this.attachChannel(record, pc.createDataChannel('king:gossipmesh:data', { ordered: false, maxRetransmits: 0 }));
       this.createOffer(record);
     }
     return record;
@@ -447,13 +472,25 @@ export class MeshClient extends EventTarget {
 
   attachChannel(record, channel) {
     record.channel = channel;
+    record.sender?.close();
+    record.sender = new GossipSender(channel, {
+      localId: this.id,
+      onSent: (bytes, origin) => { this.stats.sentBytes += bytes; if (origin !== this.id) this.stats.forwarded++; },
+      onDrop: ({ kind, reason }) => {
+        this.stats.dropped++;
+        if (isAudioKind(kind)) this.sendQuality.audioDropped++;
+        else if (kind === KIND.WLVC) this.sendQuality.videoDropped++;
+        this.diagnostic('send-drop', { peerId: record.id, reason, kind }, 5000);
+      },
+    });
     channel.binaryType = 'arraybuffer';
     channel.bufferedAmountLowThreshold = 64 * 1024;
+    channel.onbufferedamountlow = () => { if (!record.closed) record.sender?.pump(); };
     channel.onopen = () => {
       if (record.closed) { channel.close(); return; }
       this.diagnostic('channel-open', { peerId: record.id });
       this.repairFailures.delete(record.id);
-      this.publishPresence(); this.media?.requestKeyFrame(); this.emitPeers(); this.emitStats();
+      this.security?.refresh().catch(() => {}); this.publishPresence(); this.media?.requestKeyFrame(); this.emitPeers(); this.emitStats();
     };
     channel.onmessage = ({ data }) => {
       if (!record.closed && data instanceof ArrayBuffer) this.receivePacket(record.id, data);
@@ -475,7 +512,7 @@ export class MeshClient extends EventTarget {
       const description = message.description;
       if (!['offer', 'answer'].includes(description.type)) return;
       if (description.type === 'offer') {
-        if (id > this.id) return;
+        if (Number(id) > Number(this.id)) return;
       } else if (generation && record.link && generation !== record.link) return;
       if (record.closed) return;
       this.diagnostic('set-remote-start', { peerId: id, type: description.type, description: summarizeDescription(description) });
@@ -523,11 +560,12 @@ export class MeshClient extends EventTarget {
     const record = this.links.get(id);
     if (!record) return;
     record.closed = true;
+    record.sender?.close();
     clearTimeout(record.disconnectTimer);
     clearTimeout(record.offerTimer);
     record.pc.onicecandidate = null; record.pc.onconnectionstatechange = null; record.pc.oniceconnectionstatechange = null; record.pc.ondatachannel = null;
     record.pc.onicegatheringstatechange = null; record.pc.onicecandidateerror = null;
-    if (record.channel) { record.channel.onopen = null; record.channel.onmessage = null; record.channel.onerror = null; record.channel.onclose = null; record.channel.close(); }
+    if (record.channel) { record.channel.onopen = null; record.channel.onmessage = null; record.channel.onerror = null; record.channel.onclose = null; record.channel.onbufferedamountlow = null; record.channel.close(); }
     record.pc.close();
     this.links.delete(id);
     this.transportPrevious.delete(id);
@@ -568,96 +606,78 @@ export class MeshClient extends EventTarget {
     }
   }
 
-  sendPacket(buffer, except = null, forwarding = false) {
-    const kind = new Uint8Array(buffer)[3];
-    for (const [id, record] of this.links) {
-      const channel = record.channel;
-      if (id === except || channel?.readyState !== 'open') continue;
-      // Reserve transport headroom for sound and presence before admitting
-      // more video. Audio remains bounded even when a keyframe is dropped.
-      if (channel.bufferedAmount > (isAudioKind(kind) || kind === KIND.PRESENCE ? MAX_BUFFER : MAX_BUFFER / 4)) {
-        this.stats.dropped++;
-        if (isAudioKind(kind)) this.sendQuality.audioDropped++;
-        else if (kind === KIND.VP8 || kind === KIND.JPEG) this.sendQuality.videoDropped++;
-        this.diagnostic('send-drop', { peerId: id, reason: 'backpressure', kind, bufferedAmount: channel.bufferedAmount }, 5000); continue;
-      }
-      try { channel.send(buffer); this.stats.sentBytes += buffer.byteLength; if (forwarding) this.stats.forwarded++; }
-      catch {
-        this.stats.dropped++;
-        if (isAudioKind(kind)) this.sendQuality.audioDropped++;
-        else if (kind === KIND.VP8 || kind === KIND.JPEG) this.sendQuality.videoDropped++;
-        this.diagnostic('send-drop', { peerId: id, reason: 'channel-send', kind }, 5000);
-      }
+  sendGossipTo(id, message) {
+    const record = this.links.get(id), channel = record?.channel;
+    if (!this.neighbors.has(id) || channel?.readyState !== 'open') return false;
+    try {
+      const accepted = record.sender?.enqueue(message, this.packetEncoder.encode(message)) === true;
+      if (!accepted && this.publishing?.origin === message.publisher_id) this.publishing.rejected = true;
+      return accepted;
+    } catch { this.stats.dropped++; return false; }
+  }
+
+  async publish(frame) {
+    if (!this.id || !this.gossip || !this.wantConnected || !this.peers.size) return false;
+    const group = frame.kind === KIND.AUDIO ? 'audio' : frame.kind === KIND.PRESENCE ? 'presence' : frame.kind === KIND.CONTROL ? 'control' : frame.kind === KIND.CHAT ? 'chat' : 'video';
+    const context = this.session, media = this.media;
+    const complete = { width: 0, height: 0, sampleRate: 16000, key: false, timestamp: Math.round(performance.now() * 1000), ...frame,
+      origin: this.id, sequence: this.sequences[group]++ >>> 0 };
+    const captureRevision = group === 'audio' ? media?.captureRevision : group === 'video' ? media?.videoEncodingRevision : null;
+    try {
+      const payload = frame.kind === KIND.CONTROL ? complete.payload : await this.security.protect(complete);
+      if (!this.wantConnected || context !== this.session || !this.gossip || media !== this.media ||
+        group === 'audio' && captureRevision !== media?.captureRevision || group === 'video' && captureRevision !== media?.videoEncodingRevision) return false;
+      const publishing = { origin: this.id, rejected: false }; this.publishing = publishing;
+      try {
+        for (const message of fragmentMessages({ ...complete, payload, ttl: this.gossipTtl || computeTtl(this.peers.size + 1) })) this.gossip.publishFrame(this.id, message);
+      } finally { this.publishing = null; }
+      return !publishing.rejected;
+    } catch (error) {
+      this.diagnostic('protected-send-wait', { reason: error.message || 'security-not-ready' }, 5000); return false;
     }
   }
 
-  publish(frame) {
-    if (!this.id || !this.wantConnected) return;
-    const group = isAudioKind(frame.kind) ? 'audio' : frame.kind === KIND.PRESENCE ? 'presence' : 'video';
-    const sequence = this.sequences[group]++ >>> 0;
-    let packets;
-    try { packets = fragmentFrame({ ...frame, origin: this.id, sequence }); }
-    catch { this.stats.dropped++; return; }
-    for (const packet of packets) this.sendPacket(packet);
+  publishControl(signal) {
+    return this.publish({ kind: KIND.CONTROL, payload: encoder.encode(JSON.stringify(signal)) });
   }
 
   receivePacket(from, buffer) {
     this.stats.receivedBytes += buffer.byteLength;
     const packet = parsePacket(buffer);
-    if (!packet) { this.diagnostic('packet-rejected', { peerId: from, reason: 'invalid-envelope' }, 5000); return; }
-    if (packet.origin === this.id) return;
-    if (!this.peers.has(packet.origin)) { this.diagnostic('packet-rejected', { peerId: from, reason: 'unknown-origin' }, 5000); return; }
-    if (!this.seen.accept(packet.id)) return;
-    const forwarded = forwardPacket(buffer);
-    if (forwarded) this.sendPacket(forwarded, from, true);
-    const frame = this.assembler.push(packet);
-    if (!frame) return;
-    if (frame.kind === KIND.PRESENCE) {
+    if (!packet) { this.diagnostic('packet-rejected', { peerId: from, reason: 'invalid-iibin-envelope' }, 5000); return; }
+    if (packet.origin === this.id || !this.peers.has(packet.origin) || !this.neighbors.has(from) || !this.gossip || !this.seen.accept(packet.id)) return;
+    // Original controller performs TTL forwarding and duplicate suppression.
+    // Forwarders see only the protected envelope, never decrypted media.
+    this.gossip.handleData(this.id, packet.message, from);
+  }
+
+  async consumeFrame(outer) {
+    const context = this.session;
+    if (outer.kind === KIND.CONTROL) {
       try {
-        const presence = JSON.parse(decoder.decode(frame.payload));
-        const peer = this.peers.get(frame.origin);
-        if (peer && presence && typeof presence === 'object' && !Array.isArray(presence) && typeof presence.microphone === 'boolean' && typeof presence.camera === 'boolean' &&
-          (peer.presenceSequence === undefined || ((frame.sequence - peer.presenceSequence) >>> 0) > 0 && ((frame.sequence - peer.presenceSequence) >>> 0) < 0x80000000)) {
-          peer.presenceSequence = frame.sequence;
-          peer.microphone = Boolean(presence.microphone); peer.camera = Boolean(presence.camera);
-          if (!peer.capabilities) {
-          peer.vp8 = presence.vp8 === true;
-          // Advertising this bounded shape also confirms that the forwarding
-          // parser understands the distinct compressed-audio packet kind.
-          peer.audio = presence.audio?.wire === 1 && presence.audio.pcm === true ? {
-            pcm: true, opus: {
-              encode: [16000, 48000].filter(rate => Array.isArray(presence.audio.opus?.encode) && presence.audio.opus.encode.includes(rate)),
-              decode: [16000, 48000].filter(rate => Array.isArray(presence.audio.opus?.decode) && presence.audio.opus.decode.includes(rate)),
-            },
-          } : undefined;
-          }
-          peer.lastSeen = Date.now();
-          this.media?.setRemotePresence(frame.origin, presence, frame.timestamp);
-          this.chooseVideoCodec(); this.chooseAudioCodec(); this.emitPeers();
-        }
-      } catch { /* Membership comes from signaling, never from gossip payloads. */ }
-    } else {
-      if (isAudioKind(frame.kind)) this.stats.receivedAudio++;
-      else this.stats.receivedVideo++;
-      this.media?.receive(frame);
+        if (outer.payload.length > 8192) return;
+        const signal = JSON.parse(decoder.decode(outer.payload));
+        if (signal.target_user_id === Number(this.id)) await this.security.handleSignal(outer.origin, signal);
+      } catch (error) { this.diagnostic('security-signal-rejected', { reason: error.message || 'invalid-key-exchange' }, 5000); }
+      return;
     }
+    try {
+      const frame = await this.security.decrypt(outer);
+      if (context !== this.session || !this.wantConnected || !this.peers.has(frame.origin)) return;
+      if (frame.kind === KIND.PRESENCE) {
+        const presence = JSON.parse(decoder.decode(frame.payload)), peer = this.peers.get(frame.origin);
+        if (!presence || typeof presence.microphone !== 'boolean' || typeof presence.camera !== 'boolean') return;
+        if (peer.presenceSequence !== undefined && !((frame.sequence - peer.presenceSequence) >>> 0 > 0 && ((frame.sequence - peer.presenceSequence) >>> 0) < 0x80000000)) return;
+        peer.presenceSequence = frame.sequence; peer.microphone = presence.microphone; peer.camera = presence.camera; peer.lastSeen = Date.now();
+        this.media?.setRemotePresence(frame.origin, presence, frame.timestamp); this.emitPeers();
+      } else if (frame.kind === KIND.CHAT) this.emit('chat', { peerId: frame.origin, text: decoder.decode(frame.payload) });
+      else { if (isAudioKind(frame.kind)) this.stats.receivedAudio++; else this.stats.receivedVideo++; this.media?.receive(frame); }
+    } catch (error) { if (context === this.session && this.wantConnected) this.diagnostic('protected-frame-rejected', { reason: error.message || 'decrypt-failed' }, 5000); }
   }
 
   publishPresence() {
     if (!this.media) return;
-    this.publish({ kind: KIND.PRESENCE, timestamp: Math.round(performance.now() * 1000), payload: encoder.encode(JSON.stringify({ microphone: this.media.microphone, camera: this.media.camera, vp8: this.media.capabilities.vp8,
-      audio: { wire: 1, ...this.media.capabilities.audio } })) });
-  }
-
-  chooseVideoCodec() {
-    const allSupport = this.peers.size > 0 && [...this.peers.values()].every(peer => peer.vp8 === true);
-    this.media?.setVideoCodec(allSupport ? 'vp8' : 'jpeg');
-  }
-
-  chooseAudioCodec() {
-    const listeners = [...this.peers.values()];
-    const capabilities = this.peers.size && listeners.every(peer => peer.audio?.pcm === true) ? this.media?.capabilities.audio : null;
-    this.media?.setAudioCodec(selectAudioCodec(capabilities, listeners.map(peer => peer.audio)));
+    this.publish({ kind: KIND.PRESENCE, payload: encoder.encode(JSON.stringify({ microphone: this.media.microphone, camera: this.media.camera })) });
   }
 
   setMicrophone(enabled) { this.media?.setMicrophone(enabled); this.publishPresence(); }
@@ -690,11 +710,14 @@ export class MeshClient extends EventTarget {
     if (this.initialJoin) { const pending = this.initialJoin; this.initialJoin = null; pending.reject(new DOMException('Joining the room was canceled', 'AbortError')); }
     if (this.socket) { this.sendSignal({ type: 'leave' }); this.socket.onclose = null; this.socket.close(); this.socket = null; }
     for (const id of [...this.links.keys()]) this.closeLink(id);
+    this.gossip?.dispose(); this.gossip = null; this.security?.close(); this.security = null;
     await this.media?.stop();
     this.media = null;
-    this.id = null;
+    this.id = null; this.admittedId = null; this.callId = null; this.sessionToken = null;
+    this.gossipTtl = null; this.publishing = null;
+    this.packetEncoder.clear();
     this.peers.clear(); this.neighbors.clear(); this.seen.clear(); this.assembler.clear(); this.repairTimes.clear(); this.repairFailures.clear(); this.linkGenerations.clear(); this.renderTimes.clear(); this.transportPrevious.clear();
-    this.joinCapabilities = false; this.lastCapabilitiesSent = null; this.lastConnectionCheck = null; this.repairGraceUntil = 0;
+    this.lastConnectionCheck = null; this.repairGraceUntil = 0;
     this.sendQuality = { videoDropped: 0, audioDropped: 0 }; this.qualitySample = null;
     this.setState('idle', 'Call ended'); this.emitPeers(); this.emitStats();
   }

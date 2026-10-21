@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "macosDeploymentTarget": "13.0",
+  "sources": {
+    "php": {
+      "version": "8.5.11",
+      "url": "https://www.php.net/distributions/php-8.5.11.tar.xz",
+      "file": "php-8.5.11.tar.xz",
+      "directory": "php-8.5.11",
+      "sha256": "d9be75c08e8c316f4c8f4194d8fbe1750a15f6a6d9d4e3fe72082abeeb800360",
+      "checksumSource": "https://www.php.net/releases/?json&version=8.5.11",
+      "license": "LICENSE"
+    },
+    "sodium": {
+      "version": "1.0.22",
+      "url": "https://download.libsodium.org/libsodium/releases/libsodium-1.0.22.tar.gz",
+      "file": "libsodium-1.0.22.tar.gz",
+      "directory": "libsodium-1.0.22",
+      "sha256": "adbdd8f16149e81ac6078a03aca6fc03b592b89ef7b5ed83841c086191be3349",
+      "checksumSource": "Homebrew installed libsodium 1.0.22 formula; immutable upstream release archive",
+      "license": "LICENSE"
+    },
+    "openssl": {
+      "version": "3.6.3",
+      "url": "https://www.openssl.org/source/openssl-3.6.3.tar.gz",
+      "file": "openssl-3.6.3.tar.gz",
+      "directory": "openssl-3.6.3",
+      "sha256": "243a86649cf6f23eeb6a2ff2456e09e5d77dd9018a54d3d96b0c6bdd6ba6c7f1",
+      "checksumSource": "https://www.openssl.org/source/openssl-3.6.3.tar.gz.sha256",
+      "license": "LICENSE.txt"
+    }
+  },
+  "windows": {
+    "version": "8.5.11",
+    "url": "https://downloads.php.net/~windows/releases/php-8.5.11-nts-Win32-vs17-x64.zip",
+    "file": "php-8.5.11-nts-Win32-vs17-x64.zip",
+    "sha256": "0ea96e0d2b9b737a6036f05cf4e95c49313faa6d0f27bd97edb2742503f0c043",
+    "checksumSource": "https://downloads.php.net/~windows/releases/releases.json"
+  },
+  "king": {
+    "sourceCommit": "1c438d82c8b240ce0c42e193b729fbc15e8316ce",
+    "sourceDirectory": "extension",
+    "extension": "king",
+    "requiredFunctions": ["king_websocket_send", "king_server_upgrade_to_websocket", "king_server_listen"]
+  }
+}

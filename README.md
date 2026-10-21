@@ -1,93 +1,106 @@
 # KingRT
 
-Browser audio/video calls for up to ten people, hosted on your computer.
-The host admits participants, assigns a sparse peer topology, forwards SDP/ICE,
-and repairs failed links. Encoded media travels over browser RTCDataChannels;
-the host rejects media messages. No SFU, PHP extension, database, Docker,
-account, or public service is required.
+Browser calling over a supervised peer gossip mesh, using the original KingRT
+internals from `sashakolpakov/king` revision `1c438d82`:
+
+- C++ WLVC wavelet video compiled to WebAssembly, including its original motion,
+  quantization and entropy implementations.
+- Original C++ audio noise gate, compressor and limiter. This component processes
+  PCM; it does not implement a compressed audio bitstream codec.
+- Original `GossipController`, routing and IIBIN encoder/decoder.
+- Original AES-256-GCM / X25519 / HKDF media-security sessions and KPMF envelopes.
+- Original PHP presence, signaling and gossip-topology functions and call-access
+  HTTP / WebSocket contracts.
+
+The head handles admission, connection signaling, topology and repair. Media,
+chat and media-key exchange travel through assigned browser neighbors. Neither
+Node nor PHP forwards those data-plane messages. There is no SFU, media store,
+server fanout, cloud control fleet or required external messaging service.
+
+**Integration status:** 139 runtime/native-head checks pass. The restored local
+one- and three-participant acceptance passed, followed by a final native
+eight → nine → ten run with all 90 media directions passing a 15-second quality
+window, then mute, media controls, repair, rejoin and signaling recovery.
+The ten-peer minimum was 24.98 real 40 ms audio completions/s and 7.82 rendered
+video frames/s. These are generated-media tests on one Mac, not ten physical
+devices. See [validation scope and limits](docs/kingrt-validation.md).
+Earlier Opus/VP8 results are historical. Old installers are archived under
+`dist/legacy-browser-codecs/`; current packaging is verified separately.
 
 ## Run from source
 
-Install Node.js 22 or newer, then:
+Node.js 22+, a Unix C/C++ toolchain and the checked-in WLVC assets are required.
+Build the checksum-pinned private PHP/sodium/OpenSSL/King runtime once:
 
 ```sh
 npm ci
+node desktop/runtime/prepare.cjs --extract
+bash desktop/runtime/build-unix.sh
+bash desktop/runtime/build-king-unix.sh
 npm start
 ```
 
-Open **http://localhost:8080** on this computer. Enter your name, choose a room,
-and join. Use the same room link for all participants. Guests on your LAN open
-**https://YOUR-LAN-IP:8443/?room=YOUR-ROOM** and trust the host certificate first;
-see [network setup](docs/network.md). The server prints your LAN addresses.
+Open `http://localhost:8080` and join a room. LAN guests use the HTTPS address
+printed by the host; see [network setup](docs/network.md). A public head can use
+`KINGRT_TLS_CERT` and `KINGRT_TLS_KEY` with a domain certificate. Head traffic is
+control traffic, not call media; participant uplinks carry gossip forwarding.
 
-## Desktop installers
+The source CLI and desktop host require the verified native King runtime, stored
+under `.kingrt/runtime/<platform>-<arch>/php-runtime`. They do not depend on
+Homebrew PHP. See [build prerequisites and target limits](desktop/README.md).
 
-The desktop host bundles its runtime and provides start/stop controls, browser
-launch, room invitations, LAN addresses, and the host certificate fingerprint.
-Guests only need a browser. Build installers on their corresponding platforms:
+PHP call access uses the original `result` envelope and `guest_name` field, then
+`/ws?room=...&call_id=...&session=...`. Current source development can explicitly
+identify its PHP-streams socket adapter. That is not the native King extension;
+release packages require the actual native transport and a bundled runtime.
+See [PHP head](server/php/README.md) and [architecture](docs/architecture.md).
 
-```sh
-npm ci
-npm run desktop
-npm run dist -- --mac
-npm run dist -- --win
-npm run dist -- --linux
-```
+## Encryption and trust
 
-Outputs go to `dist/`: macOS DMG/ZIP, Windows NSIS installer, Linux AppImage/DEB.
-The [installer workflow](.github/workflows/kingrt-release.yml) builds x64 and
-arm64 packages with packaged-host smoke tests and checksums. The installers
-are unsigned until signing identities are configured. See
-[desktop packaging](desktop/README.md) for installation and platform checks.
+Media is encrypted before gossip forwarding. The original per-sender session
+keys are exchanged over browser peer links; the head does not receive them.
+Membership changes rotate sender keys. An authenticated inner IIBIN frame binds
+origin, media type, sequence, timestamp, dimensions and samples/encoded bytes;
+receivers use the authenticated metadata for playback ordering. Decryption,
+replay state, key exchange and reassembly have finite queues and expiry.
 
-## Tests
+Encrypted admission tokens bind a guest session to the room, call, origin and
+expiry. HTTPS/WSS protects remote control traffic; RTCDataChannel also supplies
+DTLS link encryption. The delivered browser code and admission head remain
+trusted. There is no independent out-of-band identity verification against a
+malicious head. Admitted room participants receive media keys; the original
+sender-key design does not provide asymmetric sender signatures against a
+malicious participant. Room invitations are bearer access to the call.
+
+## Media and verification
+
+The current WLVC profile uses aligned 320×192 frames, starting quality 60 and
+12/10/8 fps for small/medium/large rooms. Encoded-byte budgets are 48/24/12 KiB/s
+per origin. Actual output size and pressure lower the original quality parameter
+and frame rate; discarded deltas reset prediction before the next genuine key.
+There is no VP8/JPEG substitution. Audio passes through the original King DSP
+then uses explicit 16 kHz mono PCM16. Its bandwidth is higher than the superseded
+Opus prototype and must be measured with the new encrypted gossip framing.
+The normal degree-three ten-peer flood sends 21 copies per origin across the
+graph. With an example 2,770-byte protected/IIBIN audio packet at 25 packets/s,
+that averages 11.634 Mbps of audio upload per client, before video and network
+headers. The head carries none of it. This is calculated application traffic,
+not a measured ten-device Wi-Fi result.
 
 ```sh
 npm test
-npx playwright install chromium
-npx playwright install chrome
-npm run test:browser
+node --test test/kingrt-browser.spec.mjs
 ```
 
-The full browser suite needs both Playwright Chromium and Google Chrome. Chrome
-is used for native Opus and restrictive ICE-policy checks. The browser
-acceptance test checks one participant, all six media paths at three participants,
-then all 90 paths at ten, using isolated contexts and synthetic capture.
-It checks video rendering and completed audio playout
-from all nine remote origins at every participant, sparse links, link repair,
-leave/rejoin, and signaling reconnection. It writes observations and a screenshot
-to `test-results/`. These tests exercise a single computer; they do not prove
-ten physical devices, arbitrary NATs, Safari/Firefox, or real-world audio quality.
-Set `KINGRT_TEST_STEADY_SECONDS=120` to extend the ten-person measured window
-from its default 15 seconds to two minutes.
+Browser tests use generated media and isolated sandboxed browsers, never a user's
+camera or microphone. Local ten-peer tests establish local delivery; they do not
+prove ten physical devices, shared Wi-Fi capacity or the still-unresolved earlier
+Mac–Windows connection. Other-device testing remains on hold at the user's request.
 
-Rooms of seven or more normally use three links per participant. The head can
-use a fourth link when connectivity repair requires it. In a normal ten-person
-room this reduces flooding from 31 to 21 sends per origin packet.
+The original sources and provenance remain reviewable in `codecs/`,
+`src/kingrt/source/`, `src/security/` and `server/php/upstream/`. Rebuild the
+original TypeScript protocol with `bun scripts/build-kingrt-protocol.mjs`.
 
-Media uses 320×180 video, VP8 when every participant supports it, otherwise
-independent JPEG frames. VP8 targets 160 kbps / 12 fps for 2–4 participants,
-120 kbps / 10 fps for 5–6, and 80 kbps / 8 fps for 7–10. Sustained send-queue
-pressure reduces video toward 40 kbps / 5 fps; recovery is gradual. Mono speech uses
-24 kbps Opus when all participants advertise compatible WebCodecs support,
-with 16 kHz PCM16 fallback for unsupported or older clients. The ten-person
-bandwidth profile requires compatible Opus/VP8 clients; a PCM/JPEG fallback room
-needs substantially more bandwidth and has no ten-device acceptance result. See the
-[codec measurements](docs/opus.md) for bandwidth and latency limits.
-Peer forwarding has TTL, duplicate suppression, fragmentation,
-bounded reassembly and queues. Links are encrypted by WebRTC DTLS; peers relay
-encoded media and can decode it. This is not additional end-to-end encryption
-against other admitted room participants. Anyone with the room name can join
-until the ten-person limit; use a random room link for private conversations.
-
-The original wavelet/WLVC, audio, motion, entropy and Kalman code remains in
-[codecs/](codecs/README.md) for further codec work. It is not on the calling
-runtime path. The old monorepo application and infrastructure have been removed.
-Upstream source: `sashakolpakov/king`, base commit `1c438d82`; the
-`sputnik/gossip-mesh-isolation` branch was also reviewed.
-
-In this managed workspace, the top-level `.git` path is write-protected. The
-complete fetched repository metadata is stored locally in
-`.kingrt/repository.git`, with branch `kingrt-core-rebuild` and the original
-GitHub remote. Use `scripts/git status` and other `scripts/git` commands here.
-This local arrangement is excluded from installers and version control.
+In this managed workspace, use `scripts/git`: complete repository metadata lives
+in `.kingrt/repository.git` because the top-level `.git` path is write-protected.
+That local arrangement is excluded from installers and version control.

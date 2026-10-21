@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import { networkInterfaces } from 'node:os';
 import { chromium } from '@playwright/test';
 import { createHost } from '../server/host.mjs';
+import runtime from '../desktop/runtime.cjs';
 
 // A persistent, real-device test session. It deliberately does not autojoin,
 // inject synthetic devices, record media, or close after a smoke-test check.
@@ -13,7 +14,6 @@ const directory = join(root, 'test-results', `live-${sessionName}`);
 await mkdir(directory, { recursive: true });
 const output = createWriteStream(join(directory, 'events.jsonl'), { flags: 'a', mode: 0o600 });
 output.on('error', error => console.error('Live-test logging failed:', error.message));
-const samples = new Map();
 let head, browser, page, timer, controlTimer, stopping = false;
 const record = value => { if (!output.destroyed && !output.writableEnded) output.write(JSON.stringify({ time: new Date().toISOString(), ...value }) + '\n'); };
 const controlPath = join(directory, 'control.jsonl');
@@ -22,11 +22,10 @@ const room = process.env.KINGRT_LIVE_ROOM || `live-${crypto.randomUUID().slice(0
 
 try {
   head = await createHost({ port: Number(process.env.KINGRT_PORT || 8080), httpsPort: Number(process.env.KINGRT_HTTPS_PORT || 8443),
+    ...runtime.resolvePhpRuntime({ packaged: false, root }),
     dataDir: join(root, '.kingrt', 'tls'),
     audit: {
-      onSample: sample => { samples.set(sample.id, { ...sample, receivedAt: Date.now() }); record({ kind: 'client', ...sample }); },
       onEvent: event => {
-        if (event.event === 'leave') samples.delete(event.id);
         record({ kind: 'head', ...event });
         if (['join', 'leave', 'repair'].includes(event.event)) console.log('HEAD', JSON.stringify(event));
       },
@@ -40,7 +39,7 @@ try {
   await writeFile(join(root, '.kingrt', 'live-session.json'), JSON.stringify(info, null, 2), { mode: 0o600 });
   record({ kind: 'session', ...info });
   console.log('KINGRT_LIVE_READY', JSON.stringify(info));
-  if (process.env.KINGRT_LIVE_BROWSER !== '0') {
+  if (process.env.KINGRT_LIVE_BROWSER === '1') {
     browser = await chromium.launchPersistentContext(join(root, '.kingrt', 'live-browser'), {
       channel: 'chrome', headless: false, viewport: null, chromiumSandbox: true,
       args: ['--autoplay-policy=document-user-activation-required'],
@@ -66,7 +65,7 @@ try {
     page.on('console', message => { if (message.type() === 'error') record({ kind: 'browser-console-error', message: message.text().slice(0, 1000) }); });
     await page.goto(local);
     console.log('The real-device browser session is open and stays open. Join when ready.');
-  } else console.log('The monitored host is ready. Existing browsers can join without opening an automated window.');
+  } else console.log('The host is ready. Browsers can join explicitly; only head lifecycle events are logged without a controlled browser.');
   let controlsRead = 0;
   controlTimer = setInterval(async () => {
     try {
@@ -77,7 +76,7 @@ try {
         if (!line) continue;
         const command = JSON.parse(line);
         if (!page && ['reload', 'probe', 'snapshot'].includes(command.action)) {
-          record({ kind: 'monitor-info', message: 'This host monitors connected clients without a controlled browser.' });
+          record({ kind: 'monitor-info', message: 'Browser diagnostics require an explicitly controlled browser; this host logs control-plane events only.' });
           continue;
         }
         if (command.action === 'reload') {
@@ -138,11 +137,16 @@ try {
       }
     } catch (error) { record({ kind: 'monitor-error', message: error.message }); }
   }, 1000);
-  timer = setInterval(() => {
-    const summary = [...samples.values()].filter(sample => Date.now() - sample.receivedAt < 15000).map(sample => ({ id: sample.id, name: sample.name, ageMs: Date.now() - sample.receivedAt,
-      state: sample.sample?.state, stats: sample.sample?.stats, links: sample.sample?.links }));
-    console.log('LIVE_METRICS', JSON.stringify({ at: new Date().toISOString(), clients: summary }));
-  }, 10_000);
+  let sampling = false;
+  timer = setInterval(async () => {
+    if (!page || sampling || stopping) return;
+    sampling = true;
+    try {
+      const sample = await page.evaluate(() => window.__kingrt?.joined ? window.__kingrt.mesh.diagnostics() : null);
+      if (sample) { record({ kind: 'local-client', sample }); console.log('LIVE_METRICS', JSON.stringify({ id: sample.id, state: sample.state, stats: sample.stats })); }
+    } catch (error) { if (!stopping) record({ kind: 'monitor-error', message: error.message }); }
+    finally { sampling = false; }
+  }, 2000);
   browser?.on('close', () => { if (!stopping) { console.log('Browser closed. The host stays running for LAN guests until stopped.'); browser = null; page = null; } });
 } catch (error) {
   record({ kind: 'startup-error', message: error.message }); console.error(error); await stop(); process.exitCode = 1;

@@ -1,42 +1,83 @@
-# Calling core
+# KingRT calling core
 
-The coordinator is a Node process with HTTP and HTTPS listeners sharing one
-membership/topology state. The browser loads static modules directly, with no
-frontend build or CDN. The desktop host bundles those files and the runtime.
+The source is based on the original KingRT codec, protocol and PHP functions at
+revision `1c438d82`. Node supplies static assets, local TLS and process lifecycle;
+PHP owns the supervised mesh control plane. Electron is the host dashboard.
 
-1. The browser opens `/signal` and joins a room. The head assigns a random UUID
-   and returns the participant roster and reciprocal neighbor assignments.
-2. A deterministic ring with additional bounded chords gives at most four links
-   per browser. The lower UUID initiates each WebRTC DataChannel. The head
-   forwards SDP/ICE only between assigned neighbors in that same room.
-3. Each browser captures audio/video once. Opus/PCM16 audio and VP8/JPEG video are
-   packetized into a versioned binary envelope with origin, media kind, sequence,
-   fragment identity and TTL. Packets fit in 12 KiB. There are no RTP media tracks
-   or media sockets on the coordinator.
-4. A peer accepts only packets with a current room participant as origin, suppresses
-   duplicates, forwards to neighbors except the sender, and reconstructs local
-   media frames. TTL and expiry stop loops; reassembly bytes, frame count, seen
-   history and outbound queue limits bound memory. Late video can be discarded.
-5. Local decoders feed canvas tiles and an audio jitter buffer. Muting is published
-   as peer presence. Codec capabilities are gossiped too: the room upgrades to
-   VP8 only when every current participant can encode and decode it. Audio
-   senders select 24 kbps Opus only when every member advertises the required
-   decoding support; an unknown or unsupported member requires PCM16. Video
-   bitrate and frame rate decrease with room size to bound repeated gossip
-   traffic. Local STUN Binding discovery can supply IPv4 candidates when host
-   candidates are withheld; it does not relay media.
-6. A lost link produces a repair request. The head excludes the failed pair and
-   recomputes a connected reciprocal overlay where possible. Exclusions expire
-   so two-peer rooms and transient failures can recover. Link-generation tokens
-   reject SDP/ICE delayed from an old connection. Signaling loss uses bounded
-   reconnect backoff and new participant identities.
+## Admission and supervised connections
 
-`shared/topology.mjs` contains only graph planning; `server/coordinator.mjs`
-implements admission, signaling, health and static assets; `server/host.mjs`
-owns persistent local TLS. Browser routing and media stay in `src/mesh.js`,
-`src/packet.js`, `src/media.js`, and `src/audio-worklet.js`. `src/app.js` owns
-the join/call UI. `desktop/` contains the host dashboard and installer build.
+1. `GET /api/calls/resolve/{room}` resolves the call. The browser starts an original
+   call-access session with `POST /api/call-access/{call}/session` and
+   `{guest_name}`. The `result` contains a positive numeric user ID and a scoped,
+   encrypted/authenticated admission token.
+2. `/ws?room=...&call_id=...&session=...` uses original `system/welcome`,
+   `room/snapshot`, `call/offer`, `call/answer`, `call/ice` and
+   `call/gossip-topology` contracts. PHP executes the restored presence,
+   signaling and topology helpers. The minimal head validates origin, session,
+   room/call binding, capacity and neighbor assignment.
+3. A normal ten-member overlay has three reciprocal neighbors per browser;
+   necessary repair can use four. Edge-generation metadata stays stable on
+   surviving links and rejects obsolete offers/ICE. The lower peer ID initiates
+   the original `king:gossipmesh:data` unordered DataChannel.
+4. The original `gossip/topology-repair/request` triggers exclusion/replanning.
+   Failed-edge exclusions expire. Connection loss uses bounded backoff and a
+   fresh PHP session when reconnecting.
+   The head advertises a bounded TTL of at least member-count minus one, capped
+   at nine. Shortest-path diameter alone is insufficient: original first-arrival
+   duplicate suppression may see a longer route before a shorter one. Seeded
+   varied-hop-delay tests reproduce the old four-hop failure and verify the
+   nine-hop ten-member bound without replacing the original controller.
 
-The old PHP extension, SFU gateway, frame store, server fanout, admin shell,
-background segmentation UI, marketplace and deployment fleet are removed.
-The original codec mathematics are retained separately under `codecs/`.
+## Peer data and codec path
+
+1. Capture runs once per browser. Original C++ `AudioProcessor` processes the
+   resampled audio. Original C++ WLVC encodes RGBA frames in a bounded worker.
+   WLVC dimensions are DWT/chroma aligned; frames are parsed before native
+   decode to reject incompatible dimensions, modes and malformed RLE runs.
+2. Original media-security code creates AES-GCM protected KPMF envelopes. The
+   inner payload is original IIBIN with authenticated playback metadata.
+   Original X25519/HKDF key exchange goes over directed peer gossip, not the head.
+3. The original IIBIN gossip codec wraps each bounded binary chunk. The legacy
+   wire name `sfu/frame` is retained for protocol continuity; it does not imply
+   an SFU. The runtime extends that envelope with binary fragmentation metadata
+   and a separate complete-frame sequence. No private KR transport header is used.
+4. The original `GossipController` performs TTL forwarding and duplicate
+   suppression using the assigned neighbor hints. A wrapper bounds its previously
+   unbounded diagnostic event history. Membership checks, input preflight and a
+   finite recent-packet window guard the original generic decoder/controller.
+   Per-neighbor queues pace chunks against SCTP buffer drainage, prioritize
+   control/audio and bound both retained bytes and age. Local video reserves a
+   whole frame; forwarded video reserves actual pending fragments because the
+   original previous-hop exclusion can differ per fragment. Metadata cannot
+   change within a reserved frame. Rejected video waits for a genuine keyframe.
+5. The receiver reassembles, authenticates/decrypts and uses authenticated inner
+   metadata. Original WLVC decodes to canvas; processed PCM enters the bounded
+   audio jitter buffer. Real completion counters exclude concealment. Per-peer
+   mute changes local output gain while preserving receive/decode observations.
+
+## Server and trust boundary
+
+The head explicitly rejects binary media, media/chat JSON and media-security key
+messages. It has no media decoder, mixer, cache or forwarding API. Direct peer
+connectivity remains necessary; local STUN performs discovery only, and there is
+no TURN/media-relay fallback.
+
+The original pure PHP functions are restored unchanged and hash checked. The
+native King WebSocket extension executes connection admission, send, receive,
+ping/close and registry operations; a minimal PHP HTTP listener handles bootstrap
+and health. Two recorded native patches expose binary/pong metadata and initialize
+receive queue bounds. Original native tests and native-head integration pass.
+A separately identified PHP-streams WebSocket adapter remains for explicit
+development/tests; it cannot satisfy the release runtime gate.
+Release packaging must bundle PHP, sodium and the actual King extension outside
+ASAR and verify that the native adapter is the one executing.
+
+The admission head and the code it serves are trusted. Encryption excludes the
+head from media keys in normal operation; no claim of an independently verified
+identity system against a malicious head follows from that design.
+
+Old Opus/VP8 prototype measurements in `docs/media-audit.md` are historical.
+The restored native head and original codec path pass local ten-peer delivery
+and recovery; [current validation](kingrt-validation.md) records the actual
+scope. Real Mac–Windows calling and ten-device Wi-Fi capacity remain unverified
+and held. Linux head builds still require target-native execution evidence.

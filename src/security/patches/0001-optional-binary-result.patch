@@ -1,0 +1,33 @@
+--- a/session.js
++++ b/session.js
+@@ -1,4 +1,5 @@
+ // Restored from KingRT 1c438d82c8b240ce0c42e193b729fbc15e8316ce demo/video-chat/frontend-vue/src/domain/realtime/media/security.ts.
++// Optional binary-only results are recorded in provenance.json; crypto and KPMF framing are unchanged.
+ import {
+   ACTIVE_STATE,
+   CLASSICAL_KEX_SUITE,
+@@ -647,7 +648,7 @@
+     }
+   }
+ 
+-  async protectFrame({ data, runtimePath, codecId, trackKind = 'video', frameKind = 'delta', trackId = '', timestamp = 0 } = {}) {
++  async protectFrame({ data, runtimePath, codecId, trackKind = 'video', frameKind = 'delta', trackId = '', timestamp = 0, binaryOnly = false } = {}) {
+     if (!(await this.ensureReady()) || !this.senderKey) throw new Error('unsupported_capability');
+     const subtle = subtleCrypto();
+     const plaintext = bytesFromData(data);
+@@ -686,11 +687,13 @@
+     const ciphertext = await subtle.encrypt({ name: 'AES-GCM', iv: nonce, additionalData: aad, tagLength: 128 }, this.senderKey, plaintext);
+     header.ciphertext_length = ciphertext.byteLength;
+     validateProtectedHeader(header);
++    const envelope = encodeProtectedFrameEnvelope(header, ciphertext);
++    if (binaryOnly === true) return { envelope };
+     return {
+       data: cloneBuffer(ciphertext),
+       protected: header,
+-      envelope: encodeProtectedFrameEnvelope(header, ciphertext),
+-      protectedFrame: encodeProtectedFrameEnvelopeBase64Url(header, ciphertext),
++      envelope,
++      protectedFrame: bytesToBase64Url(envelope),
+     };
+   }
+ 

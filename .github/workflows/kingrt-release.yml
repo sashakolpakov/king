@@ -16,25 +16,63 @@ jobs:
   installers:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 35
+    timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
         include:
           - { name: Windows-x64, runner: windows-2022, target: '--win --x64' }
-          - { name: Windows-arm64, runner: windows-11-arm, target: '--win --arm64' }
           - { name: macOS-arm64, runner: macos-15, target: '--mac --arm64' }
           - { name: macOS-x64, runner: macos-15-intel, target: '--mac --x64' }
           - { name: Linux-x64, runner: ubuntu-24.04, target: '--linux --x64' }
           - { name: Linux-arm64, runner: ubuntu-24.04-arm, target: '--linux --arm64' }
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The native King source is extracted from the pinned original commit.
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
           cache: npm
       - name: Install dependencies
         run: npm ci
+      - name: Gate Windows on actual native King runtime
+        if: runner.os == 'Windows'
+        # This deliberately fails until the original POSIX King extension has a
+        # verified Windows port and a complete app-local PHP/VC runtime closure.
+        run: node desktop/runtime/check-windows.cjs
+      - name: Install Unix compiler dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake libtool pkg-config bison re2c perl xz-utils libcurl4-openssl-dev
+      - name: Install Unix compiler dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: brew install autoconf automake libtool pkg-config bison re2c
+      - name: Verify pinned upstream sources
+        if: runner.os != 'Windows'
+        run: node desktop/runtime/prepare.cjs --extract
+      - name: Build isolated PHP, sodium and static OpenSSL
+        if: runner.os != 'Windows'
+        run: bash desktop/runtime/build-unix.sh
+        env:
+          KINGRT_BUILD_JOBS: '2'
+      - name: Build and seal actual original King extension
+        if: runner.os != 'Windows'
+        run: bash desktop/runtime/build-king-unix.sh
+        env:
+          KINGRT_BUILD_JOBS: '2'
+      - name: Select the verified native runtime for tests
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          runtime="$PWD/.kingrt/runtime/$(node -p 'process.platform + "-" + process.arch')/php-runtime"
+          echo "KINGRT_PHP_BINARY=$runtime/bin/php" >> "$GITHUB_ENV"
+          echo "KINGRT_NATIVE_PHP=$runtime/bin/php" >> "$GITHUB_ENV"
+          echo "KINGRT_NATIVE_EXTENSION=$runtime/ext/king.so" >> "$GITHUB_ENV"
+      - name: Test packaged runtime admission gate
+        run: node --test desktop/runtime.test.cjs
       - name: Prepare native packaging tools
         run: node desktop/prepare-tools.cjs
       - name: Verify tag matches package version
@@ -85,3 +123,4 @@ jobs:
             dist/*.deb
             dist/SHA256SUMS-*.txt
             test-results/packaging-proof.json
+            test-results/php-runtime-*.json

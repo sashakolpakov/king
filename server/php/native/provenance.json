@@ -1,0 +1,15 @@
+{
+  "upstream_revision": "1c438d82",
+  "upstream_directory": "extension",
+  "patches": [
+    {
+      "file": "0001-websocket-receive-metadata.patch",
+      "sha256": "676431eb7390347506cb6d37a38173722bba23e9acaebc14998dca73af7b4691"
+    },
+    {
+      "file": "0002-server-websocket-queue-bounds.patch",
+      "sha256": "89eec77bb43badd9f019f1b4b1ca1786b0bb5b601a0a2a49374055d5f56ff4a9"
+    }
+  ],
+  "purpose": "Preserve binary-frame kind and observed pong count, and initialize server receive-queue bounds from the original configuration snapshot. No frame contents are exposed by metadata."
+}

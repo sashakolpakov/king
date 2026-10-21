@@ -1,59 +1,43 @@
-import { KIND, isAudioKind } from './packet.js';
-import { AudioPacketEncoder, AudioPacketDecoder, AudioReorderBuffer, PCM_AUDIO, OPUS_AUDIO, probeAudioCodecs, selectAudioCodec } from './codecs/opus.js';
+import { KIND } from './packet.js';
+import { createKingAudioProcessor } from './codecs/king-audio.js';
+import { createKingVideoEncoder, createKingVideoDecoder, parseKingVideoFrame } from './codecs/king-video.js';
 
 const WIDTH = 320;
-const HEIGHT = 180;
+const HEIGHT = 192;
 const FPS = 12;
 const AUDIO_RATE = 16000;
 const later = (a, b) => a !== b && ((a - b) >>> 0) < 0x80000000;
 export function videoBudget(participants) {
-  if (participants >= 7) return { bitrate: 80000, fps: 8 };
-  if (participants >= 5) return { bitrate: 120000, fps: 10 };
-  return { bitrate: 160000, fps: FPS };
-}
-
-// Inspect the actual JPEG dimensions before handing compressed data to an image
-// decoder. An envelope alone must not let a small packet allocate a huge bitmap.
-export function jpegDimensions(bytes) {
-  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
-  let offset = 2;
-  while (offset + 3 < bytes.length) {
-    if (bytes[offset++] !== 0xff) return null;
-    while (bytes[offset] === 0xff) offset++;
-    const marker = bytes[offset++];
-    if (marker === 0xda || marker === 0xd9) return null;
-    if (marker === 0x01 || marker >= 0xd0 && marker <= 0xd7) continue;
-    if (offset + 2 > bytes.length) return null;
-    const length = bytes[offset] * 256 + bytes[offset + 1];
-    if (length < 2 || offset + length > bytes.length) return null;
-    if ([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf].includes(marker)) {
-      if (length < 8) return null;
-      return { width: bytes[offset + 5] * 256 + bytes[offset + 6], height: bytes[offset + 3] * 256 + bytes[offset + 4] };
-    }
-    offset += length;
-  }
-  return null;
+  return { quality: 60, fps: participants >= 7 ? 8 : participants >= 4 ? 10 : 12,
+    bytesPerSecond: (participants >= 7 ? 12 : participants >= 4 ? 24 : 48) * 1024 };
 }
 
 // One local capture pipeline and a bounded decoder/jitter buffer per remote
 // participant. The transport hands this class complete, encoded frames.
 export class MediaRuntime {
-  constructor({ onEncoded, onFrame, onError, onStats, onDiagnostic, onCapabilities } = {}) {
+  constructor({ onEncoded, onFrame, onError, onStats, onDiagnostic, onCapabilities, codecs = {} } = {}) {
     this.onEncoded = onEncoded || (() => {});
     this.onFrame = onFrame || ((_id, frame) => frame.close());
     this.onError = onError || (() => {});
     this.onStats = onStats || (() => {});
     this.onDiagnostic = onDiagnostic || (() => {});
     this.onCapabilities = onCapabilities || (() => {});
+    this.codecs = { createVideoEncoder: createKingVideoEncoder, createVideoDecoder: createKingVideoDecoder,
+      createAudioProcessor: createKingAudioProcessor, ...codecs };
     this.active = false;
+    this.startRevision = 0;
+    this.starting = false;
     this.microphone = true;
     this.camera = true;
-    this.videoCodec = 'jpeg';
-    this.capabilities = { vp8: false, audio: { pcm: true, opus: { encode: [], decode: [] } } };
-    this.audioSelection = selectAudioCodec(null);
+    this.videoCodec = 'wlvc';
+    this.capabilities = { wlvc: true, audio: { king: true, pcm: true } };
+    this.audioSelection = { codec: 'king_pcm16', sampleRate: AUDIO_RATE };
     this.audioEncodingRevision = 0;
     this.videoBudget = videoBudget(1);
+    this.roomParticipants = 1;
     this.nominalVideoBudget = { ...this.videoBudget };
+    this.encodedQuality = this.videoBudget.quality;
+    this.videoPayloadHistory = [];
     this.videoScale = 1;
     this.videoReorderWaitMs = 200;
     this.audioLeadSeconds = .025;
@@ -66,7 +50,8 @@ export class MediaRuntime {
     this.captureRevision = 0;
     this.captureMessages = 0;
     this.videoCount = 0;
-    this.stats = { audioPackets: 0, videoFrames: 0, decodedAudio: 0, playedAudio: 0, completedAudio: 0, concealedAudio: 0, completedConcealedAudio: 0, decodedVideo: 0, audioLevel: 0, audioState: 'closed', videoCodec: 'jpeg', audioCodec: PCM_AUDIO, audioUnderruns: 0, audioSkipped: 0, videoErrors: 0 };
+    this.stats = { audioPackets: 0, videoFrames: 0, videoPayloadBytes: 0, videoBudgetDrops: 0, videoReencodes: 0, videoTransportRejected: 0,
+      decodedAudio: 0, playedAudio: 0, completedAudio: 0, concealedAudio: 0, completedConcealedAudio: 0, decodedVideo: 0, audioLevel: 0, audioState: 'closed', videoCodec: 'wlvc', audioCodec: 'king_pcm16', audioUnderruns: 0, audioSkipped: 0, videoErrors: 0 };
   }
 
   diagnostics() {
@@ -76,9 +61,11 @@ export class MediaRuntime {
       captureMessages: this.captureMessages, lastCaptureMessageAt: this.lastCaptureMessageAt ?? null,
       captureRms: this.captureRms ?? null,
       microphone: this.microphone, camera: this.camera, codec: this.videoCodec,
-      audioCodec: this.stats.audioCodec, audioEncoder: this.audioPacketEncoder ? { ...this.audioPacketEncoder.stats } : null,
+      audioCodec: this.stats.audioCodec, audioEncoder: { backend: this.audioProcessor?.backend || null, processedBlocks: this.kingAudioBlocks || 0 },
       audioCapabilities: this.capabilities.audio, videoBudget: { ...this.videoBudget },
       nominalVideoBudget: { ...this.nominalVideoBudget }, videoScale: this.videoScale,
+      videoPayloadBytesLastSecond: this.videoPayloadRate(), videoBudgetDrops: this.stats.videoBudgetDrops,
+      videoReencodes: this.stats.videoReencodes, videoTransportRejected: this.stats.videoTransportRejected,
       networkRttMs: this.networkRttMs, videoReorderWaitMs: this.videoReorderWaitMs, audioLeadMs: this.audioLeadSeconds * 1000,
       tracks: (this.stream?.getTracks() || []).map(track => ({ kind: track.kind, enabled: track.enabled, muted: track.muted, readyState: track.readyState })),
       videoSource: this.video ? { readyState: this.video.readyState, paused: this.video.paused, currentTime: this.video.currentTime,
@@ -89,14 +76,13 @@ export class MediaRuntime {
         completed: peer.completed, queuedPackets: peer.packets.size, scheduledAheadMs: Math.max(0, (peer.nextTime - now) * 1000),
         latePackets: peer.latePackets || 0,
         concealed: peer.concealed || 0, completedConcealed: peer.completedConcealed || 0,
-        codec: peer.kind === KIND.OPUS ? OPUS_AUDIO : PCM_AUDIO, decoderErrors: peer.decoderErrors || 0,
-        compressedQueuedPackets: peer.opusReorder?.packets.size || 0, compressedReorder: peer.opusReorder ? { ...peer.opusReorder.stats } : null,
+        codec: 'king_pcm16', decoderErrors: peer.decoderErrors || 0,
         decoder: peer.audioDecoder ? { ...peer.audioDecoder.stats } : null,
         playingSources: peer.sources.size, level: peer.level, lastReceivedAt: peer.lastReceivedAt,
         lastScheduledAt: peer.lastScheduledAt ?? null, lastCompletedAt: peer.lastCompletedAt ?? null,
         underruns: peer.underruns, skipped: peer.skipped, queueDrops: peer.queueDrops })),
       video: [...this.videoPeers].map(([peerId, peer]) => ({ peerId, received: peer.received, decoded: peer.decoded,
-        errors: peer.errors, codec: peer.kind === KIND.VP8 ? 'vp8' : 'jpeg', waitingKey: peer.waitingKey,
+        errors: peer.errors, codec: 'wlvc', waitingKey: peer.waitingKey,
         sequence: peer.sequence, lastReceivedAt: peer.lastReceivedAt, lastDecodedAt: peer.lastDecodedAt ?? null,
         reorderFrames: peer.queue?.size || 0 })),
     };
@@ -104,7 +90,10 @@ export class MediaRuntime {
 
   async start(stream) {
     this.active = true;
+    this.starting = true;
+    const startRevision = ++this.startRevision;
     this.stream = stream;
+    const current = () => this.active && this.startRevision === startRevision && this.stream === stream;
     this.trackListeners = [];
     for (const track of stream.getTracks()) {
       for (const type of ['ended', 'mute', 'unmute']) {
@@ -120,37 +109,37 @@ export class MediaRuntime {
     document.addEventListener('visibilitychange', this.visibilityHandler);
     this.microphone = stream.getAudioTracks().some(track => track.enabled);
     this.camera = stream.getVideoTracks().some(track => track.enabled);
-    const audio = this.startAudio().catch(error => this.onError(`Audio setup: ${error.message}`));
-    const audioCapabilities = probeAudioCodecs().then(capabilities => { if (this.active) this.capabilities.audio = capabilities; });
-    if (stream.getVideoTracks().length) {
+    const audio = this.startAudio(startRevision);
+    const video = (async () => {
+      if (!stream.getVideoTracks().length) return;
       this.canvas = document.createElement('canvas');
       this.canvas.width = WIDTH; this.canvas.height = HEIGHT;
       this.context = this.canvas.getContext('2d', { alpha: false });
       this.video = document.createElement('video');
       this.video.muted = true; this.video.playsInline = true;
       this.video.srcObject = new MediaStream(stream.getVideoTracks());
-      await this.video.play().catch(error => this.onError(`Camera playback: ${error.message}`));
-    }
-    if ('VideoEncoder' in globalThis && 'VideoDecoder' in globalThis && 'VideoFrame' in globalThis) {
-      try {
-        const [encoder, decoder] = await Promise.all([
-          VideoEncoder.isConfigSupported({ codec: 'vp8', width: WIDTH, height: HEIGHT, bitrate: 160000, framerate: FPS, latencyMode: 'realtime' }),
-          VideoDecoder.isConfigSupported({ codec: 'vp8', codedWidth: WIDTH, codedHeight: HEIGHT, optimizeForLatency: true }),
-        ]);
-        this.capabilities.vp8 = encoder.supported && decoder.supported;
-      } catch { /* Independent JPEG frames work without WebCodecs. */ }
-    }
-    await Promise.all([audio, audioCapabilities]);
-    if (!this.active) return;
+      await this.video.play();
+      if (!current()) return;
+      const revision = this.videoEncodingRevision;
+      const encoder = await this.codecs.createVideoEncoder({ width: WIDTH, height: HEIGHT, quality: this.videoBudget.quality, keyFrameInterval: 12 });
+      if (!current() || revision !== this.videoEncodingRevision || !this.camera) { encoder.close(); return; }
+      this.encoder = encoder;
+    })();
+    try { await Promise.all([audio, video]); }
+    catch (error) { if (current()) await this.stop(); throw error; }
+    if (!current()) return;
+    this.starting = false;
     this.videoCount = 0;
     this.videoTimer = setTimeout(() => this.captureVideo(), 0);
     this.audioTimer = setInterval(() => this.playAudio(), 20);
   }
 
-  async startAudio() {
+  async startAudio(startRevision = this.startRevision) {
     const Context = globalThis.AudioContext || globalThis.webkitAudioContext;
     if (!Context) throw new Error('Web Audio is unavailable in this browser');
     this.audioContext = new Context({ latencyHint: 'interactive' });
+    const context = this.audioContext, stream = this.stream;
+    const current = () => this.active && this.startRevision === startRevision && this.audioContext === context && this.stream === stream;
     this.audioContext.onstatechange = () => {
       this.stats.audioState = this.audioContext?.state || 'closed';
       this.onDiagnostic('audio-state', { state: this.stats.audioState });
@@ -161,8 +150,11 @@ export class MediaRuntime {
     this.output.attack.value = 0.003; this.output.release.value = 0.15;
     this.output.connect(this.audioContext.destination);
     this.resumeAudio();
-    if (this.stream.getAudioTracks().length) {
-      this.audioSource = this.audioContext.createMediaStreamSource(new MediaStream(this.stream.getAudioTracks()));
+    const processor = await this.codecs.createAudioProcessor({ sampleRate: AUDIO_RATE });
+    if (!current()) { processor.close(); return; }
+    this.audioProcessor = processor;
+    if (stream.getAudioTracks().length) {
+      this.audioSource = context.createMediaStreamSource(new MediaStream(stream.getAudioTracks()));
       this.captureAnalyser = this.audioContext.createAnalyser();
       this.captureAnalyser.fftSize = 512;
       this.captureSamples = new Float32Array(this.captureAnalyser.fftSize);
@@ -170,8 +162,8 @@ export class MediaRuntime {
     }
     this.captureStartedAt = Date.now();
     try {
-      await this.audioContext.audioWorklet.addModule(new URL('./audio-worklet.js', import.meta.url));
-      if (!this.active) return;
+      await context.audioWorklet.addModule(new URL('./audio-worklet.js', import.meta.url));
+      if (!current()) return;
       this.captureNode = new AudioWorkletNode(this.audioContext, 'king-capture', { channelCount: 1, channelCountMode: 'explicit', numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
       this.captureNode.port.onmessage = ({ data }) => this.receiveCapture(data);
       this.captureNode.port.postMessage({ enabled: this.microphone, revision: this.captureRevision, protocol: 2, clock: true });
@@ -183,7 +175,7 @@ export class MediaRuntime {
         catch (error) { this.onDiagnostic('capture-error', { reason: error.name || 'fallback-failed' }); this.onError('The microphone processor stopped. Leave and rejoin to retry capture.'); }
       };
     } catch (error) {
-      if (!this.active) return;
+      if (!current()) return;
       this.useScriptCapture(error.name || 'worklet-unavailable');
       return;
     }
@@ -264,114 +256,108 @@ export class MediaRuntime {
   resumeAudio() { return this.audioContext?.resume().catch(error => this.onError(`Audio playback: ${error.message}`)); }
 
   sendAudio(buffer) {
-    if (!this.active || !this.microphone) return;
-    this.lastAudioCaptureAt = Date.now();
-    this.stats.audioPackets++;
-    const timestamp = Math.round(performance.now() * 1000);
-    if (!this.audioPacketEncoder) this.resetAudioEncoder();
-    this.audioPacketEncoder?.encode(buffer, timestamp);
+    if (!this.active || !this.microphone || !this.audioProcessor || buffer.byteLength !== 1280) return;
+    const input = new Float32Array(640), view = new DataView(buffer);
+    for (let index = 0; index < input.length; index++) input[index] = view.getInt16(index * 2, true) / 32768;
+    const processed = this.audioProcessor.processMono(input), payload = new Uint8Array(1280), output = new DataView(payload.buffer);
+    for (let index = 0; index < processed.length; index++) output.setInt16(index * 2, Math.round(processed[index] * 32767), true);
+    this.lastAudioCaptureAt = Date.now(); this.stats.audioPackets++; this.kingAudioBlocks = (this.kingAudioBlocks || 0) + 1;
+    this.onEncoded({ kind: KIND.AUDIO, payload, sampleRate: AUDIO_RATE, timestamp: Math.round(performance.now() * 1000) });
   }
 
-  setAudioCodec(selection) {
-    if (selection.codec === this.audioSelection.codec && selection.sampleRate === this.audioSelection.sampleRate && selection.bitrate === this.audioSelection.bitrate) return;
-    this.audioSelection = { ...selection };
-    this.resetAudioEncoder();
-    this.onDiagnostic('audio-codec', { codec: this.stats.audioCodec, sampleRate: this.audioSelection.sampleRate });
-  }
-
-  resetAudioEncoder() {
-    const revision = ++this.audioEncodingRevision;
-    // Closing, rather than flushing, discards padded tail packets and queued
-    // output from a muted or retired capture generation.
-    this.audioPacketEncoder?.close(); this.audioPacketEncoder = null;
-    this.stats.audioCodec = this.audioSelection.codec;
-    if (!this.active || !this.microphone) return;
-    this.audioPacketEncoder = new AudioPacketEncoder(this.audioSelection, {
-      onPacket: packet => {
-        if (!this.active || !this.microphone || revision !== this.audioEncodingRevision) return;
-        this.onEncoded({ kind: packet.codec === OPUS_AUDIO ? KIND.OPUS : KIND.AUDIO, payload: packet.payload,
-          sampleRate: packet.sampleRate, timestamp: packet.timestampUs });
-      },
-      onFallback: ({ reason, selection }) => {
-        if (!this.active || revision !== this.audioEncodingRevision) return;
-        this.audioSelection = selection; this.stats.audioCodec = PCM_AUDIO;
-        this.capabilities.audio.opus.encode = [];
-        this.onDiagnostic('audio-encoder-fallback', { reason });
-        queueMicrotask(() => { if (this.active && revision === this.audioEncodingRevision) this.onCapabilities(); });
-      },
-    });
-  }
+  resetAudioProcessor() { this.audioProcessor?.reset(); }
 
   setMicrophone(enabled) {
     this.microphone = Boolean(enabled);
     this.captureRevision++;
     for (const track of this.stream?.getAudioTracks() || []) track.enabled = this.microphone;
     this.captureNode?.port?.postMessage({ enabled: this.microphone, revision: this.captureRevision });
-    this.resetAudioEncoder();
+    this.resetAudioProcessor();
     this.onDiagnostic('microphone', { enabled: this.microphone });
   }
 
   setCamera(enabled) {
     this.camera = Boolean(enabled);
     this.videoEncodingRevision++;
-    if (this.encoder && this.encoder.state !== 'closed') this.encoder.close();
+    this.encoder?.close();
     this.encoder = null;
     for (const track of this.stream?.getVideoTracks() || []) track.enabled = this.camera;
     this.requestKeyFrame();
     this.onDiagnostic('camera', { enabled: this.camera });
   }
 
-  setVideoCodec(codec) {
-    const desired = codec === 'vp8' && this.capabilities.vp8 ? 'vp8' : 'jpeg';
-    if (desired === this.videoCodec) return;
-    this.videoCodec = desired;
-    this.videoEncodingRevision++;
-    this.stats.videoCodec = desired;
-    if (this.encoder && this.encoder.state !== 'closed') this.encoder.close();
-    this.encoder = null;
-    this.requestKeyFrame();
-    this.onDiagnostic('video-codec', { codec: desired });
-  }
+  setVideoCodec(codec) { if (codec !== 'wlvc') throw new Error('This call requires the KingRT WLVC codec'); }
 
   requestKeyFrame() { this.forceKeyFrame = true; }
 
   setRoomSize(participants) {
-    const budget = videoBudget(participants);
-    if (budget.bitrate === this.nominalVideoBudget.bitrate && budget.fps === this.nominalVideoBudget.fps) return;
-    this.nominalVideoBudget = budget;
-    this.applyVideoBudget();
-    this.onDiagnostic('video-budget', { participants, ...this.videoBudget });
+    this.roomParticipants = participants;
+    this.nominalVideoBudget = videoBudget(participants); this.applyVideoBudget();
   }
 
   applyVideoBudget() {
-    this.videoScale = Math.max(40000 / this.nominalVideoBudget.bitrate, Math.min(1, this.videoScale));
-    const budget = { bitrate: Math.round(this.nominalVideoBudget.bitrate * this.videoScale), fps: Math.max(5, Math.round(this.nominalVideoBudget.fps * this.videoScale)) };
-    if (budget.bitrate === this.videoBudget.bitrate && budget.fps === this.videoBudget.fps) return;
+    const budget = { quality: Math.max(1, Math.min(this.encodedQuality, Math.round(this.nominalVideoBudget.quality * this.videoScale))),
+      fps: Math.max(5, Math.round(this.nominalVideoBudget.fps * this.videoScale)),
+      bytesPerSecond: this.nominalVideoBudget.bytesPerSecond };
+    if (budget.quality === this.videoBudget.quality && budget.fps === this.videoBudget.fps && budget.bytesPerSecond === this.videoBudget.bytesPerSecond) return;
+    const reconfigure = budget.quality !== this.videoBudget.quality;
     this.videoBudget = budget;
-    this.videoEncodingRevision++;
-    if (this.encoder && this.encoder.state !== 'closed') this.encoder.close();
-    this.encoder = null;
+    if (reconfigure) { this.videoEncodingRevision++; this.encoder?.close(); this.encoder = null; }
+    if (this.videoCredit) this.videoCredit.tokens = Math.min(this.videoCredit.tokens, budget.bytesPerSecond);
     this.requestKeyFrame();
   }
 
+  videoPayloadRate(at = performance.now()) {
+    while (this.videoPayloadHistory.length && this.videoPayloadHistory[0].at <= at - 1000) this.videoPayloadHistory.shift();
+    return this.videoPayloadHistory.reduce((sum, frame) => sum + frame.bytes, 0);
+  }
+
+  takeVideoCredit(bytes, at) {
+    const rate = this.videoBudget.bytesPerSecond;
+    const previous = this.videoCredit || { at, tokens: rate };
+    previous.tokens = Math.min(rate, previous.tokens + Math.max(0, at - previous.at) * rate / 1000);
+    previous.at = at; this.videoCredit = previous;
+    if (bytes > previous.tokens) return false;
+    previous.tokens -= bytes; return true;
+  }
+
+  lowerVideoQuality(bytes, target, at) {
+    const quality = this.videoBudget.quality;
+    if (quality <= 1) return false;
+    this.encodedQuality = Math.max(1, Math.min(quality - 1, Math.floor(quality * Math.sqrt(target / bytes) * .85)));
+    this.lastVideoQualityChangeAt = at;
+    this.applyVideoBudget();
+    return true;
+  }
+
+  retireVideoPrediction() {
+    this.videoEncodingRevision++; this.encoder?.close(); this.encoder = null; this.requestKeyFrame();
+  }
+
+  dropEncodedVideo(reason, bytes, at) {
+    this.stats.videoBudgetDrops++;
+    this.lowerVideoQuality(bytes, this.videoBudget.bytesPerSecond / this.videoBudget.fps, at);
+    // Native prediction already consumed this frame. A later delta cannot be
+    // published against a receiver that never saw it.
+    this.retireVideoPrediction();
+    this.onDiagnostic('video-byte-budget', { reason, bytes, quality: this.videoBudget.quality, bytesPerSecond: this.videoBudget.bytesPerSecond });
+  }
+
   updateSendPressure({ videoDropped = 0, audioDropped = 0, maxBufferedAmount = 0 } = {}, at = performance.now()) {
-    const pressured = videoDropped > 0 || audioDropped > 0 || maxBufferedAmount >= 48 * 1024;
-    if (pressured) {
-      this.pressureWindows = (this.pressureWindows || 0) + 1;
-      this.lastVideoPressureAt = at;
+    if (videoDropped || audioDropped || maxBufferedAmount >= 48 * 1024) {
+      this.pressureWindows = (this.pressureWindows || 0) + 1; this.lastVideoPressureAt = at;
       if (this.pressureWindows >= 2 && at - (this.lastVideoAdaptAt ?? -Infinity) >= 2000) {
-        const previous = this.videoScale;
-        this.videoScale = Math.max(40000 / this.nominalVideoBudget.bitrate, this.videoScale / 2);
-        this.lastVideoAdaptAt = at; this.pressureWindows = 0;
-        this.applyVideoBudget();
-        if (previous !== this.videoScale) this.onDiagnostic('video-pressure', { ...this.videoBudget });
+        this.videoScale = Math.max(.42, this.videoScale / 2); this.lastVideoAdaptAt = at; this.pressureWindows = 0; this.applyVideoBudget();
       }
     } else {
       this.pressureWindows = 0;
-      if (this.videoScale < 1 && at - (this.lastVideoPressureAt ?? at) >= 10000 && at - (this.lastVideoAdaptAt ?? -Infinity) >= 10000) {
-        this.videoScale = Math.min(1, this.videoScale * 1.2);
-        this.lastVideoAdaptAt = at; this.applyVideoBudget();
-        this.onDiagnostic('video-recovery', { ...this.videoBudget });
+      if (this.videoScale < 1 && at - (this.lastVideoPressureAt || 0) > 10000 && at - (this.lastVideoAdaptAt || 0) > 10000) {
+        this.videoScale = Math.min(1, this.videoScale * 1.2); this.lastVideoAdaptAt = at; this.applyVideoBudget();
+      }
+      if (this.encodedQuality < this.nominalVideoBudget.quality && at - (this.lastVideoQualityChangeAt ?? 0) >= 10000 &&
+          at - (this.lastVideoPressureAt ?? -Infinity) >= 10000 && this.videoPayloadRate(at) < this.videoBudget.bytesPerSecond * .7) {
+        this.encodedQuality = Math.min(this.nominalVideoBudget.quality, Math.max(this.encodedQuality + 1, Math.ceil(this.encodedQuality * 1.15)));
+        this.lastVideoQualityChangeAt = at; this.applyVideoBudget();
       }
     }
   }
@@ -384,70 +370,63 @@ export class MediaRuntime {
     const holdMs = Math.max(80, Math.min(120, Math.round(rttMs * 1.2)));
     const gapWaitMs = Math.max(45, Math.min(100, Math.round(rttMs)));
     this.audioReorderOptions = { holdMs, gapWaitMs, maxAgeMs: Math.max(240, holdMs + gapWaitMs + 80) };
-    for (const peer of this.audioPeers.values()) if (peer.opusReorder) Object.assign(peer.opusReorder, this.audioReorderOptions);
   }
 
   async captureVideo() {
-    if (!this.active || this.captureBusy) return;
-    clearTimeout(this.videoTimer);
-    this.captureBusy = true;
-    const start = performance.now();
-    const revision = this.videoEncodingRevision;
+    if (!this.active || this.starting || this.captureBusy) return;
+    clearTimeout(this.videoTimer); this.captureBusy = true;
+    const start = performance.now(), session = this.startRevision;
+    let revision = this.videoEncodingRevision;
+    const current = () => this.active && this.camera && this.startRevision === session && revision === this.videoEncodingRevision;
     try {
       if (this.camera && this.video?.readyState >= 2) {
         this.context.drawImage(this.video, 0, 0, WIDTH, HEIGHT);
-        if (this.videoCodec === 'vp8') {
+        const rgba = this.context.getImageData(0, 0, WIDTH, HEIGHT).data;
+        for (let attempt = 0; attempt < 3; attempt++) {
           if (!this.encoder) {
-            const encoderRevision = this.videoEncodingRevision;
-            this.encoder = new VideoEncoder({
-              output: chunk => {
-                if (!this.active || !this.camera || this.videoCodec !== 'vp8' || encoderRevision !== this.videoEncodingRevision) return;
-                const payload = new Uint8Array(chunk.byteLength);
-                chunk.copyTo(payload);
-                this.stats.videoFrames++;
-                this.lastVideoCaptureAt = Date.now();
-                this.onEncoded({ kind: KIND.VP8, payload, timestamp: chunk.timestamp, key: chunk.type === 'key', width: WIDTH, height: HEIGHT });
-              },
-              error: error => { if (!this.active || encoderRevision !== this.videoEncodingRevision) return; this.onDiagnostic('encoder-error', { reason: error.name || 'encode-failed' }); this.capabilities.vp8 = false; this.setVideoCodec('jpeg'); this.onCapabilities(); },
-            });
-            this.encoder.configure({ codec: 'vp8', width: WIDTH, height: HEIGHT, bitrate: this.videoBudget.bitrate, framerate: this.videoBudget.fps, latencyMode: 'realtime' });
-            this.encoderNeedsKeyFrame = true;
+            const encoder = await this.codecs.createVideoEncoder({ width: WIDTH, height: HEIGHT, quality: this.videoBudget.quality, keyFrameInterval: this.videoBudget.fps });
+            if (!current()) { encoder.close(); return; }
+            this.encoder = encoder;
           }
-          if (this.encoder.encodeQueueSize < 2) {
-            const elapsed = start - (this.lastKeyFrameAt ?? -Infinity);
-            const keyFrame = elapsed >= 1000 || (this.forceKeyFrame || this.encoderNeedsKeyFrame) && elapsed >= 250;
-            // A replacement encoder must start with a keyframe; waiting until
-            // its slot avoids topology churn creating an unbounded burst.
-            if (!this.encoderNeedsKeyFrame || keyFrame) {
-              const frame = new VideoFrame(this.canvas, { timestamp: Math.round(performance.now() * 1000) });
-              try {
-                this.encoder.encode(frame, { keyFrame });
-                if (keyFrame) { this.lastKeyFrameAt = start; this.forceKeyFrame = false; this.encoderNeedsKeyFrame = false; }
-              } finally { frame.close(); }
+          if (!current()) return;
+          const elapsed = start - (this.lastKeyFrameAt ?? -Infinity);
+          const key = elapsed >= 1000 || Boolean(this.forceKeyFrame && elapsed >= 250);
+          const encoded = await this.encoder.encode(rgba, { timestamp: Math.round(performance.now() * 1000), key });
+          if (!current()) return;
+          const at = performance.now(), bytes = encoded.payload.byteLength;
+          const target = Math.min(32 * 1024, this.videoBudget.bytesPerSecond,
+            this.videoBudget.bytesPerSecond / this.videoBudget.fps * (encoded.key ? 4 : 1.25));
+          if (bytes > target) {
+            if (attempt < 2 && this.lowerVideoQuality(bytes, target, at)) {
+              this.stats.videoReencodes++; revision = this.videoEncodingRevision; continue;
             }
+            this.dropEncodedVideo('frame-too-large', bytes, at); return;
           }
-        } else {
-          const blob = await new Promise(resolve => this.canvas.toBlob(resolve, 'image/jpeg', 0.38));
-          if (blob && this.active && this.camera && revision === this.videoEncodingRevision) {
-            const payload = new Uint8Array(await blob.arrayBuffer());
-            if (this.active && this.camera && this.videoCodec === 'jpeg' && revision === this.videoEncodingRevision) { this.stats.videoFrames++; this.lastVideoCaptureAt = Date.now(); this.onEncoded({ kind: KIND.JPEG, payload, timestamp: Math.round(performance.now() * 1000), key: true, width: WIDTH, height: HEIGHT }); }
-          }
+          if (!this.takeVideoCredit(bytes, at)) { this.dropEncodedVideo('rate-limit', bytes, at); return; }
+          this.stats.videoFrames++; this.stats.videoPayloadBytes += bytes; this.lastVideoCaptureAt = Date.now();
+          this.videoPayloadHistory.push({ at, bytes }); this.videoPayloadRate(at);
+          const accepted = await this.onEncoded({ kind: KIND.WLVC, ...encoded });
+          if (!current()) return;
+          if (accepted === false && this.roomParticipants > 1) { this.stats.videoTransportRejected++; this.retireVideoPrediction(); }
+          else if (encoded.key) { this.lastKeyFrameAt = start; this.forceKeyFrame = false; }
+          break;
         }
       }
     } catch (error) {
-      this.onDiagnostic('capture-error', { reason: error.name || 'capture-failed' });
-      if (this.videoCodec === 'vp8') { this.capabilities.vp8 = false; this.setVideoCodec('jpeg'); this.onCapabilities(); }
-      else this.onError(`Video capture: ${error.message}`);
+      if (this.active && revision === this.videoEncodingRevision) {
+        this.retireVideoPrediction();
+        this.onDiagnostic('capture-error', { codec: 'wlvc', reason: error.name || 'capture-failed' }); this.onError(`KingRT video capture: ${error.message}`);
+      }
+    } finally {
+      this.captureBusy = false; this.nextVideoAt = start + 1000 / this.videoBudget.fps;
+      if (this.active) this.videoTimer = setTimeout(() => this.captureVideo(), Math.max(0, this.nextVideoAt - performance.now()));
     }
-    this.captureBusy = false;
-    this.nextVideoAt = start + 1000 / (this.videoCodec === 'vp8' ? this.videoBudget.fps : Math.min(8, this.videoBudget.fps));
-    if (this.active) this.videoTimer = setTimeout(() => this.captureVideo(), Math.max(0, this.nextVideoAt - performance.now()));
   }
 
   receive(packet) {
     if (!this.active) return;
-    if (isAudioKind(packet.kind)) this.receiveAudio(packet);
-    else if (packet.kind === KIND.JPEG || packet.kind === KIND.VP8) this.receiveVideo(packet);
+    if (packet.kind === KIND.AUDIO) this.receiveAudio(packet);
+    else if (packet.kind === KIND.WLVC) this.receiveVideo(packet);
   }
 
   setRemotePresence(id, presence, timestamp) {
@@ -460,6 +439,10 @@ export class MediaRuntime {
       if (peer) {
         this.resetPeerAudio(peer);
       }
+    }
+    if (presence.camera === false) {
+      const peer = this.videoPeers.get(id);
+      if (peer) this.resetVideoPeer(peer);
     }
   }
 
@@ -475,7 +458,6 @@ export class MediaRuntime {
   resetPeerAudio(peer) {
     peer.audioGeneration = (peer.audioGeneration || 0) + 1;
     peer.audioDecoder?.close(); peer.audioDecoder = null;
-    peer.opusReorder?.clear(); peer.opusReorder = null;
     peer.packets.clear();
     for (const source of peer.sources) { source.kingCanceled = true; try { source.stop(); } catch {} }
     peer.nextTime = 0; peer.started = false; peer.missingSince = 0;
@@ -484,9 +466,8 @@ export class MediaRuntime {
   }
 
   receiveAudio(packet) {
-    if (!this.audioContext) return;
+    if (!this.audioContext || packet.payload.length !== 1280 || packet.sampleRate !== AUDIO_RATE) return;
     if (packet.timestamp <= (this.remotePresence.get(packet.origin)?.audioCutoff ?? -1)) return;
-    if (packet.kind === KIND.OPUS && !this.capabilities.audio.opus.decode.includes(packet.sampleRate)) return;
     const now = performance.now();
     let peer = this.audioPeers.get(packet.origin);
     if (!peer) {
@@ -496,8 +477,6 @@ export class MediaRuntime {
       this.audioPeers.set(packet.origin, peer);
     }
     if (peer.kind !== packet.kind || peer.sampleRate !== (packet.sampleRate || AUDIO_RATE)) {
-      // PCM and Opus share one sender sequence. An old packet cannot switch
-      // playback back to a retired codec after a newer transition arrived.
       if (!later(packet.sequence, peer.codecSequence)) return;
       this.resetPeerAudio(peer);
       peer.kind = packet.kind; peer.sampleRate = packet.sampleRate || AUDIO_RATE;
@@ -509,49 +488,6 @@ export class MediaRuntime {
       this.resetPeerAudio(peer); peer.expected = packet.sequence; peer.arrival = now;
     }
     if (later(packet.sequence, peer.codecSequence)) peer.codecSequence = packet.sequence;
-    if (packet.kind === KIND.OPUS) {
-      if (!peer.opusReorder) {
-        peer.expected = packet.sequence; peer.arrival = now;
-        const generation = peer.audioGeneration;
-        peer.audioDecoder = new AudioPacketDecoder({ sampleRate: packet.sampleRate,
-          onAudio: audio => {
-            if (!this.active || this.audioPeers.get(packet.origin) !== peer || generation !== peer.audioGeneration ||
-              audio.timestampUs <= (this.remotePresence.get(packet.origin)?.audioCutoff ?? -1)) return;
-            // The compressed reorder already held the initial jitter window.
-            if (!peer.started) peer.arrival = performance.now() - 80;
-            this.queueDecodedAudio(peer, packet.origin, audio.sequence, audio.samples, audio.sampleRate);
-          },
-          onError: error => {
-            if (!this.active || generation !== peer.audioGeneration) return;
-            peer.decoderErrors = (peer.decoderErrors || 0) + 1;
-            peer.audioDecoder?.reset();
-            this.onDiagnostic('audio-decoder-error', { peerId: packet.origin, reason: error.name || 'opus-decode-failed' });
-            const failures = this.audioDecodeFailures ||= new Map();
-            const previous = failures.get(packet.sampleRate);
-            const count = previous && Date.now() - previous.at < 10000 ? previous.count + 1 : 1;
-            failures.set(packet.sampleRate, { at: Date.now(), count });
-            if (error.name === 'NotSupportedError' || count >= 3) {
-              this.capabilities.audio.opus.decode = this.capabilities.audio.opus.decode.filter(rate => rate !== packet.sampleRate);
-              for (const affected of this.audioPeers.values()) {
-                if (affected.kind === KIND.OPUS && affected.sampleRate === packet.sampleRate) this.resetPeerAudio(affected);
-              }
-              this.onDiagnostic('audio-decoder-fallback', { peerId: packet.origin, sampleRate: packet.sampleRate, reason: error.name || 'repeated-decode-failure' });
-              this.onCapabilities();
-            }
-          },
-        });
-        peer.opusReorder = new AudioReorderBuffer({
-          ...this.audioReorderOptions,
-          onPacket: value => peer.audioDecoder?.decode(value),
-          onReset: () => peer.audioDecoder?.reset(),
-        });
-      }
-      const accepted = peer.opusReorder.push({ codec: OPUS_AUDIO, payload: packet.payload, sampleRate: packet.sampleRate,
-        channels: 1, durationUs: 40000, timestampUs: packet.timestamp, sequence: packet.sequence }, now);
-      if (accepted) { peer.received++; peer.lastReceivedAt = Date.now(); peer.lastReceiveMono = now; }
-      this.playAudio();
-      return;
-    }
     if (!this.acceptAudioSequence(peer, packet.sequence, now)) return;
     if (peer.packets.has(packet.sequence)) return;
     const samples = new Float32Array(packet.payload.byteLength / 2);
@@ -645,7 +581,6 @@ export class MediaRuntime {
     try {
     const now = performance.now();
     for (const [peerId, peer] of this.audioPeers) {
-      peer.opusReorder?.tick(now);
       this.pruneLateAudio(peer);
       if (!peer.started && !peer.packets.size) continue;
       if (!peer.started && now - peer.arrival < 80) continue;
@@ -664,9 +599,8 @@ export class MediaRuntime {
         const audio = peer.packets.get(peer.expected);
         if (!audio) {
           if (!peer.missingSince) peer.missingSince = now;
-          // Opus was reordered before decoding. Its ordered native output has
-          // already crossed this gap; only raw PCM needs another reorder wait.
-          if (peer.kind !== KIND.OPUS && now - peer.missingSince < 45) break;
+          // Preserve a short reorder window before declaring a missing block.
+          if (now - peer.missingSince < 45) break;
           this.pruneLateAudio(peer);
           if (!peer.packets.size) break;
           const sequences = [...peer.packets.keys()].sort((a, b) => ((a - peer.expected) >>> 0) - ((b - peer.expected) >>> 0));
@@ -695,115 +629,96 @@ export class MediaRuntime {
     } finally { this.playingAudio = false; }
   }
 
-  async receiveVideo(packet) {
+  receiveVideo(packet) {
     if (packet.timestamp <= (this.remotePresence.get(packet.origin)?.videoCutoff ?? -1)) return;
+    try {
+      const header = parseKingVideoFrame(packet.payload);
+      if (header.width !== packet.width || header.height !== packet.height || header.key !== packet.key) throw Error('WLVC metadata mismatch');
+      packet.wlvcLevels = header.levels;
+    } catch (error) { const peer = this.videoPeers.get(packet.origin); if (peer) this.resetVideoPeer(peer); this.stats.videoErrors++; this.onDiagnostic('video-rejected', { peerId: packet.origin, reason: error.message }); return; }
     let peer = this.videoPeers.get(packet.origin);
     if (!peer) {
-      peer = { sequence: null, latest: null, decoder: null, pending: false, waitingKey: true, alive: true, kind: packet.kind,
-        version: 0, queue: new Map(), received: 0, decoded: 0, errors: 0, lastReceivedAt: Date.now() };
+      peer = { sequence: null, decoder: null, pending: false, waitingKey: true, alive: true, generation: 0, kind: KIND.WLVC,
+        queue: new Map(), received: 0, decoded: 0, errors: 0, lastReceivedAt: Date.now() };
       this.videoPeers.set(packet.origin, peer);
     }
-    if (peer.sequence !== null && !later(packet.sequence, peer.sequence)) return;
-    if (peer.kind !== packet.kind) {
-      if (peer.latest !== null && !later(packet.sequence, peer.latest)) return;
-      peer.kind = packet.kind; peer.version++; peer.waitingKey = true; peer.queue.clear(); peer.gapSince = null;
-      if (peer.decoder && peer.decoder.state !== 'closed') peer.decoder.close();
-      peer.decoder = null;
-    }
+    if (peer.sequence !== null && !later(packet.sequence, peer.sequence) || peer.queue.has(packet.sequence)) return;
     peer.received++; peer.lastReceivedAt = Date.now();
-    if (peer.latest === null || later(packet.sequence, peer.latest)) peer.latest = packet.sequence;
-    if (packet.kind === KIND.JPEG) {
-      if (peer.pending) return;
-      const dimensions = jpegDimensions(packet.payload);
-      if (!dimensions || dimensions.width !== packet.width || dimensions.height !== packet.height) {
-        peer.errors++; this.stats.videoErrors++; this.onDiagnostic('video-rejected', { peerId: packet.origin, reason: 'jpeg-dimensions' }); return;
+    if (packet.key) { peer.queue.clear(); peer.gapSince = null; }
+    if (peer.waitingKey && !packet.key) return;
+    peer.queue.set(packet.sequence, packet);
+    if (peer.queue.size > 12) { this.resetVideoPeer(peer); return; }
+    this.drainVideoPeer(packet.origin, peer);
+  }
+
+  drainVideos() { for (const [id, peer] of this.videoPeers) this.drainVideoPeer(id, peer); }
+
+  resetVideoPeer(peer) {
+    peer.generation = (peer.generation || 0) + 1;
+    peer.waitingKey = true; peer.queue.clear(); peer.gapSince = null;
+    peer.decoder?.close(); peer.decoder = null;
+  }
+
+  async drainVideoPeer(id, peer) {
+    if (peer.pending || !peer.alive || !this.active) return;
+    const next = peer.waitingKey || peer.sequence === null ? null : peer.queue.get((peer.sequence + 1) >>> 0);
+    const packet = next || [...peer.queue.values()].find(frame => frame.key);
+    if (!packet) {
+      if (peer.queue.size && peer.gapSince == null) peer.gapSince = performance.now();
+      if (peer.queue.size && performance.now() - peer.gapSince > this.videoReorderWaitMs) {
+        this.resetVideoPeer(peer);
+        this.onDiagnostic('video-gap', { peerId: id, reason: 'missing-wlvc-delta' });
       }
-      peer.sequence = packet.sequence;
-      peer.pending = true;
-      const version = peer.version;
-      try {
-        const frame = await createImageBitmap(new Blob([packet.payload], { type: 'image/jpeg' }));
-        if (!this.active || !peer.alive || version !== peer.version || packet.timestamp <= (this.remotePresence.get(packet.origin)?.videoCutoff ?? -1)) { frame.close(); return; }
-        this.stats.decodedVideo++;
-        peer.decoded++; peer.lastDecodedAt = Date.now();
-        this.onFrame(packet.origin, frame);
-      } catch (error) { peer.errors++; this.stats.videoErrors++; this.onDiagnostic('decoder-error', { peerId: packet.origin, codec: 'jpeg', reason: error.name || 'decode-failed' }); }
-      finally { peer.pending = false; }
       return;
     }
-    if (!this.capabilities.vp8) return;
-    if (packet.key) {
-      if (packet.payload.length < 10 || packet.payload[0] & 1 || packet.payload[3] !== 0x9d || packet.payload[4] !== 1 || packet.payload[5] !== 0x2a ||
-        ((packet.payload[6] | packet.payload[7] << 8) & 0x3fff) !== packet.width || ((packet.payload[8] | packet.payload[9] << 8) & 0x3fff) !== packet.height) {
-        peer.errors++; this.stats.videoErrors++; this.onDiagnostic('video-rejected', { peerId: packet.origin, reason: 'vp8-dimensions' }); return;
-      }
-      peer.queue.clear(); peer.gapSince = null; this.decodeVP8(peer, packet); return;
-    }
-    if (peer.waitingKey && !packet.key) return;
-    if (peer.queue.has(packet.sequence)) return;
-    peer.queue.set(packet.sequence, packet);
-    if (peer.gapSince == null) peer.gapSince = performance.now();
-    if (peer.queue.size > 12) { peer.queue.clear(); peer.gapSince = null; peer.waitingKey = true; this.onDiagnostic('video-gap', { peerId: packet.origin, reason: 'reorder-limit' }); return; }
-    this.drainVideos();
-  }
-
-  drainVideos() {
-    for (const [peerId, peer] of this.videoPeers) {
-      if (peer.kind !== KIND.VP8 || peer.waitingKey || !peer.queue.size) continue;
-      let packet;
-      while ((packet = peer.queue.get((peer.sequence + 1) >>> 0))) {
-        peer.queue.delete(packet.sequence); this.decodeVP8(peer, packet);
-        if (peer.waitingKey) { peer.queue.clear(); break; }
-        peer.gapSince = peer.queue.size ? performance.now() : null;
-      }
-      if (peer.queue.size && performance.now() - peer.gapSince > this.videoReorderWaitMs) {
-        peer.waitingKey = true; peer.queue.clear(); peer.gapSince = null; this.onDiagnostic('video-gap', { peerId, reason: 'missing-delta' });
-      }
-    }
-  }
-
-  decodeVP8(peer, packet) {
-    peer.sequence = packet.sequence;
+    peer.queue.delete(packet.sequence); peer.pending = true;
+    const generation = peer.generation || 0;
+    const current = () => this.active && peer.alive && this.videoPeers.get(id) === peer && (peer.generation || 0) === generation;
     try {
-      if (!peer.decoder || peer.decoder.state === 'closed' || (packet.key && peer.waitingKey)) {
-        if (peer.decoder && peer.decoder.state !== 'closed') peer.decoder.close();
-        const version = peer.version;
-        peer.decoder = new VideoDecoder({
-          output: frame => {
-            if (!this.active || !peer.alive || version !== peer.version || frame.timestamp <= (this.remotePresence.get(packet.origin)?.videoCutoff ?? -1)) { frame.close(); return; }
-            if (frame.displayWidth !== packet.width || frame.displayHeight !== packet.height) { frame.close(); peer.waitingKey = true; return; }
-            this.stats.decodedVideo++; peer.decoded++; peer.lastDecodedAt = Date.now(); this.onFrame(packet.origin, frame);
-          },
-          error: error => { peer.waitingKey = true; peer.errors++; this.stats.videoErrors++; this.onDiagnostic('decoder-error', { peerId: packet.origin, codec: 'vp8', reason: error.name || 'decode-failed' }); },
-        });
-        peer.decoder.configure({ codec: 'vp8', codedWidth: packet.width, codedHeight: packet.height, optimizeForLatency: true });
+      if (peer.decoder && (peer.decoderWidth !== packet.width || peer.decoderHeight !== packet.height || peer.decoderLevels !== packet.wlvcLevels)) {
+        peer.decoder.close(); peer.decoder = null;
       }
-      if (peer.decoder.decodeQueueSize > 4) { peer.waitingKey = true; return; }
-      peer.waitingKey = false;
-      peer.decoder.decode(new EncodedVideoChunk({ type: packet.key ? 'key' : 'delta', timestamp: packet.timestamp, data: packet.payload }));
-    } catch (error) { peer.waitingKey = true; peer.errors++; this.stats.videoErrors++; this.onDiagnostic('decoder-error', { peerId: packet.origin, codec: 'vp8', reason: error.name || 'decode-failed' }); }
+      if (!peer.decoder) {
+        const decoder = await this.codecs.createVideoDecoder({ width: packet.width, height: packet.height, levels: packet.wlvcLevels });
+        if (!current()) { decoder.close(); return; }
+        peer.decoder = decoder; peer.decoderWidth = packet.width; peer.decoderHeight = packet.height; peer.decoderLevels = packet.wlvcLevels;
+      }
+      const decoded = await peer.decoder.decode(packet.payload, { timestamp: packet.timestamp });
+      if (!current() || packet.timestamp <= (this.remotePresence.get(id)?.videoCutoff ?? -1)) return;
+      const frame = await createImageBitmap(new ImageData(decoded.rgba, decoded.width, decoded.height));
+      if (!current() || packet.timestamp <= (this.remotePresence.get(id)?.videoCutoff ?? -1)) { frame.close(); return; }
+      peer.sequence = packet.sequence; peer.waitingKey = false; peer.gapSince = null;
+      this.stats.decodedVideo++; peer.decoded++; peer.lastDecodedAt = Date.now(); this.onFrame(id, frame);
+    } catch (error) {
+      if (current()) { this.resetVideoPeer(peer); peer.errors++; this.stats.videoErrors++; this.onDiagnostic('decoder-error', { peerId: id, codec: 'wlvc', reason: error.message }); }
+    } finally {
+      peer.pending = false;
+      if (this.active && peer.alive && peer.queue.size) queueMicrotask(() => this.drainVideoPeer(id, peer));
+    }
   }
 
   removePeer(id) {
     const audio = this.audioPeers.get(id);
     if (audio) { this.resetPeerAudio(audio); audio.gain?.disconnect(); this.audioPeers.delete(id); }
     const video = this.videoPeers.get(id);
-    if (video) { video.alive = false; if (video.decoder && video.decoder.state !== 'closed') video.decoder.close(); this.videoPeers.delete(id); }
+    if (video) { video.alive = false; this.resetVideoPeer(video); this.videoPeers.delete(id); }
     this.remotePresence.delete(id);
     this.peerMuted.delete(id);
   }
 
   async stop() {
     this.active = false;
+    this.startRevision++;
+    this.starting = false;
     this.audioEncodingRevision++;
-    this.audioPacketEncoder?.close(); this.audioPacketEncoder = null;
+    this.audioProcessor?.close(); this.audioProcessor = null;
     this.videoEncodingRevision++;
     if (this.visibilityHandler) document.removeEventListener('visibilitychange', this.visibilityHandler);
     this.visibilityHandler = null;
     for (const { track, type, listener } of this.trackListeners || []) track.removeEventListener(type, listener);
     this.trackListeners = [];
     clearTimeout(this.videoTimer); clearInterval(this.audioTimer);
-    if (this.encoder && this.encoder.state !== 'closed') this.encoder.close();
+    this.encoder?.close();
     this.encoder = null;
     for (const id of new Set([...this.audioPeers.keys(), ...this.videoPeers.keys()])) this.removePeer(id);
     this.peerMuted.clear();

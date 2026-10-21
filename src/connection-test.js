@@ -1,5 +1,4 @@
 import { MeshClient, summarizeDescription } from './mesh.js';
-import { installAudit } from './audit.js';
 
 const $ = id => document.getElementById(id);
 const mesh = new MeshClient();
@@ -21,7 +20,8 @@ const environment = {
   secureContext: window.isSecureContext, scheme: location.protocol,
   features: { peerConnection: typeof RTCPeerConnection === 'function', audioContext: typeof AudioContext === 'function',
     canvasCapture: typeof HTMLCanvasElement.prototype.captureStream === 'function', getUserMedia: Boolean(navigator.mediaDevices?.getUserMedia),
-    audioWorklet: typeof AudioWorkletNode === 'function', videoEncoder: typeof VideoEncoder === 'function', videoDecoder: typeof VideoDecoder === 'function' },
+    audioWorklet: typeof AudioWorkletNode === 'function', webAssembly: typeof WebAssembly === 'object',
+    worker: typeof Worker === 'function', subtleCrypto: Boolean(crypto.subtle) },
 };
 
 // Keep reports independent of any future free-form error messages in the core.
@@ -205,5 +205,4 @@ $('download-report').addEventListener('click', () => {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
 window.addEventListener('pagehide', () => { if (active) { active.abort.abort(); clearInterval(timer); clearTimeout(active.deadline); mesh.leave(); active.input?.stop(); } });
-installAudit(mesh).catch(() => {});
 window.__connectionTest = { mesh, start, stop, getReport: () => report };

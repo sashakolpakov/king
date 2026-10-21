@@ -27,8 +27,9 @@ if (!app.requestSingleInstanceLock()) {
     window?.show();
     window?.focus();
   });
-  app.whenReady().then(launch).catch(error => {
+  app.whenReady().then(launch).catch(async error => {
     console.error(error);
+    await enqueue(stopHost).catch(failure => console.error('Host cleanup failed:', failure));
     app.exit(1);
   });
 }
@@ -74,6 +75,7 @@ async function startHost(nextSettings) {
   // Reject invalid input before interrupting an active call server.
   const next = validSettings(nextSettings || settings);
   try {
+    const runtime = require('./runtime.cjs').resolvePhpRuntime({ packaged: app.isPackaged, resourcesPath: process.resourcesPath });
     publish({ status: 'starting', message: 'Starting your local call server…', localURL: '', lanURLs: [] });
     await stopHost();
     settings = next;
@@ -81,8 +83,10 @@ async function startHost(nextSettings) {
     const { createHost } = await import(pathToFileURL(path.join(__dirname, '..', 'server', 'host.mjs')).href);
     host = await createHost({ ...settings, host: '0.0.0.0', dataDir: path.join(app.getPath('userData'), 'tls'),
       stun: process.env.KINGRT_LOCAL_STUN !== '0', stunPort: Number(process.env.KINGRT_STUN_PORT ?? 0),
+      ...runtime, ...(app.isPackaged ? { requireKingExtension: true, socketRuntime: 'king' } : {}),
     });
     await host.start();
+    if (process.env.KINGRT_DESKTOP_SMOKE === '1') console.log(`KINGRT_DESKTOP_PHP_CHILD ${JSON.stringify({ pid: host.php?.pid, ...host.php?.address() })}`);
     const httpAddress = host.address();
     const httpsAddress = host.address('https');
     const httpPort = httpAddress?.port || settings.port;
@@ -198,6 +202,9 @@ async function launch() {
     if (state.status !== 'running') throw new Error(state.message);
     const response = await fetch(`${state.localURL}health`);
     if (!response.ok) throw new Error(`Host smoke check failed: ${response.status}`);
+    const health = await response.json();
+    if (health.runtime !== 'php' || (app.isPackaged && health.kingExtensionUsed !== true) || !host.php?.pid) throw new Error('The packaged host is not using the bundled native King PHP control plane.');
+    console.log(`KINGRT_DESKTOP_PHP_OK ${host.php.pid} ${health.kingExtensionUsed === true ? 'king-native' : 'source-streams'}`);
     const ca = await fs.readFile(path.join(app.getPath('userData'), 'tls', 'ca.pem'));
     await new Promise((resolve, reject) => {
       const request = https.get({ hostname: 'localhost', port: host.address('https').port, path: '/health', ca }, result => {
@@ -207,12 +214,14 @@ async function launch() {
       });
       request.on('error', reject);
     });
-    for (const asset of ['/', '/src/app.js', '/src/mesh.js', '/src/media.js', '/src/packet.js', '/src/codecs/opus.js', '/src/audio-worklet.js', '/shared/topology.mjs']) {
+    for (const asset of ['/', '/src/app.js', '/src/mesh.js', '/src/media.js', '/src/packet.js', '/src/codecs/king-audio.js', '/src/codecs/king-video.js', '/src/codecs/wlvc-worker.js', '/src/security/gossip.js', '/src/security/session.js', '/src/security/core.js', '/src/kingrt/iibin.js', '/src/kingrt/gossip.js', '/codecs/wlvc.js', '/src/audio-worklet.js', '/shared/topology.mjs']) {
       const assetResponse = await fetch(new URL(asset, state.localURL));
       if (!assetResponse.ok || !(await assetResponse.text()).length) throw new Error(`Missing packaged browser asset: ${asset}`);
     }
     const config = await (await fetch(new URL('/api/config', state.localURL))).json();
-    if (config.joinCapabilities !== true) throw new Error('Packaged coordinator does not advertise codec admission metadata.');
+    if (config.protocol !== 'kingrt-php-iibin' || config.codecs?.video !== 'wlvc_wasm' || config.codecs?.audio !== 'king_pcm16' || config.protectedMediaRequired !== true) throw new Error('Packaged host does not advertise the original King codec/protocol stack.');
+    const wasmResponse = await fetch(new URL('/codecs/wlvc.wasm', state.localURL));
+    if (!wasmResponse.ok || wasmResponse.headers.get('content-type') !== 'application/wasm' || !WebAssembly.validate(await wasmResponse.arrayBuffer())) throw new Error('Packaged original King WASM module is missing or invalid.');
     const discoveryPort = host.stunAddress()?.port;
     if (!discoveryPort) throw new Error('Packaged host did not start local UDP discovery.');
     const packet = Buffer.alloc(20);

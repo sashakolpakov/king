@@ -3,12 +3,12 @@
 export async function installSyntheticPeer(page, { name, room }) {
   return page.evaluate(async ({ name, room }) => {
     const { MeshClient } = await import('/src/mesh.js');
-    const canvas = document.createElement('canvas'); canvas.width = 320; canvas.height = 180;
+    const canvas = document.createElement('canvas'); canvas.width = 320; canvas.height = 192;
     const context = canvas.getContext('2d', { alpha: false });
     let frameNumber = 0;
     const draw = () => {
       const t = frameNumber++ / 12;
-      context.fillStyle = '#172330'; context.fillRect(0, 0, 320, 180);
+      context.fillStyle = '#172330'; context.fillRect(0, 0, 320, 192);
       for (let index = 0; index < 5; index++) {
         context.fillStyle = ['#96dcce', '#ae9df0', '#f3ca7f', '#dca3b8'][index % 4];
         context.fillRect((t * 29 + index * 78) % 390 - 60, 91 + index % 2 * 22, 45, 62);
@@ -30,10 +30,10 @@ export async function installSyntheticPeer(page, { name, room }) {
         let surface = surfaces.get(peerId);
         if (!surface) {
           const target = document.createElement('canvas');
-          target.width = 320; target.height = 180;
+          target.width = 320; target.height = 192;
           surface = target.getContext('2d', { alpha: false }); surfaces.set(peerId, surface);
         }
-        surface.drawImage(frame, 0, 0, 320, 180);
+        surface.drawImage(frame, 0, 0, 320, 192);
         mesh.markRendered(peerId);
         const previous = rendered.get(peerId) || { frames: 0 };
         rendered.set(peerId, { frames: previous.frames + 1, lastAt: Date.now() });

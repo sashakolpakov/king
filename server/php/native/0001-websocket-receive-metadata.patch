@@ -1,0 +1,68 @@
+--- a/include/php_king.h
++++ b/include/php_king.h
+@@ -162,6 +162,8 @@
+     zend_long max_queued_bytes;
+     zend_long queued_message_count;
+     zend_long queued_bytes;
++    zend_long received_pong_count;
++    bool last_received_is_binary;
+     zend_long ping_interval_ms;
+     zend_long handshake_timeout_ms;
+     zend_long last_close_status_code;
+--- a/src/client/websocket/api.inc
++++ b/src/client/websocket/api.inc
+@@ -245,6 +245,7 @@
+ 
+     message = king_websocket_message_queue_shift(state);
+     if (message != NULL) {
++        state->last_received_is_binary = message->is_binary;
+         payload = message->payload;
+         efree(message);
+         king_set_error("");
+@@ -268,6 +269,7 @@
+ 
+         message = king_websocket_message_queue_shift(state);
+         if (message != NULL) {
++            state->last_received_is_binary = message->is_binary;
+             payload = message->payload;
+             efree(message);
+             king_set_error("");
+@@ -591,6 +593,7 @@
+ 
+     message = king_websocket_message_queue_shift(state);
+     if (message != NULL) {
++        state->last_received_is_binary = message->is_binary;
+         payload = message->payload;
+         efree(message);
+         king_set_error("");
+@@ -610,6 +613,7 @@
+ 
+         message = king_websocket_message_queue_shift(state);
+         if (message != NULL) {
++            state->last_received_is_binary = message->is_binary;
+             payload = message->payload;
+             efree(message);
+             king_set_error("");
+--- a/src/client/websocket/config_and_state.inc
++++ b/src/client/websocket/config_and_state.inc
+@@ -630,6 +630,8 @@
+     add_assoc_long(return_value, "queued_message_count", state->queued_message_count);
+     add_assoc_long(return_value, "queued_bytes", state->queued_bytes);
+     add_assoc_bool(return_value, "closed", state->closed);
++    add_assoc_bool(return_value, "last_received_is_binary", state->last_received_is_binary);
++    add_assoc_long(return_value, "received_pong_count", state->received_pong_count);
+ 
+     array_init(&headers);
+     if (!Z_ISUNDEF(state->headers) && Z_TYPE(state->headers) == IS_ARRAY) {
+--- a/src/client/websocket/frame_receive.inc
++++ b/src/client/websocket/frame_receive.inc
+@@ -346,6 +346,9 @@
+             break;
+ 
+         case KING_WS_OPCODE_PONG:
++            if (state->received_pong_count < ZEND_LONG_MAX) {
++                state->received_pong_count++;
++            }
+             break;
+ 
+         case KING_WS_OPCODE_CLOSE:

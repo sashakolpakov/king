@@ -1,4 +1,6 @@
-# Browser media and mesh audit
+# Historical browser-codec prototype audit
+
+Superseded on 2026-10-21 by the restoration of the original KingRT codecs, IIBIN protocols, PHP control plane and media encryption. These measurements describe the previous Opus/VP8 prototype and do not verify the restored runtime.
 
 Audit date: 2026-10-20. This records observed behavior, implementation limits, and the scope of the evidence. Physical microphone, speaker, and camera quality remain subject to the monitored user session; browser counters cannot establish audibility at a person's speakers.
 

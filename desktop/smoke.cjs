@@ -44,7 +44,15 @@ async function main() {
     const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', resolve); });
     if (code !== 0 || !output.includes('KINGRT_DESKTOP_SMOKE_OK')) throw new Error(`Electron smoke failed (exit ${code}).`);
     // Quit must release both listeners, not just close the dashboard.
-    await Promise.all([httpPort, httpsPort].map(listenPort => new Promise((resolve, reject) => {
+    const phpChildren = [...output.matchAll(/^KINGRT_DESKTOP_PHP_CHILD (.+)$/gm)].map(match => JSON.parse(match[1]));
+    if (!phpChildren.length || phpChildren.some(child => !Number.isInteger(child.pid) || child.pid <= 0 || (packaged && child.socketRuntime !== 'king'))) throw new Error('The host did not prove an actual native PHP child process.');
+    for (const child of phpChildren) {
+      try { process.kill(child.pid, 0); }
+      catch (error) { if (error.code === 'ESRCH') continue; throw error; }
+      throw new Error(`PHP child ${child.pid} survived application shutdown.`);
+    }
+    const ports = [...new Set([httpPort, httpsPort, ...phpChildren.flatMap(child => [child.port, child.websocketPort]).filter(Boolean)])];
+    await Promise.all(ports.map(listenPort => new Promise((resolve, reject) => {
       const probe = net.createServer();
       probe.once('error', reject);
       probe.listen(listenPort, '127.0.0.1', () => probe.close(resolve));
@@ -56,7 +64,7 @@ async function main() {
       probe.once('error', error => { try { probe.close(); } catch {} reject(error); });
       probe.bind(discoveryPort, '127.0.0.1', () => probe.close(resolve));
     });
-    console.log('Desktop host served HTTP/HTTPS, browser assets and UDP discovery, then released all listeners on quit.');
+    console.log('Desktop host served HTTP/HTTPS, original WASM assets and UDP discovery, then stopped its PHP children and released every listener on quit.');
   } finally {
     clearTimeout(timer);
     fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

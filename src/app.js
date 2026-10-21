@@ -1,9 +1,7 @@
 import { MeshClient } from './mesh.js';
-import { installAudit } from './audit.js';
 
 const $ = id => document.getElementById(id);
 const mesh = new MeshClient();
-installAudit(mesh);
 let stream = null, joined = false, joining = false, selfId, peers = [];
 let microphone = true, camera = true, toastTimer;
 let latestStats = {}, transportStats = null;
@@ -55,7 +53,7 @@ $('join-form').addEventListener('submit', async event => {
   try {
     const local = await capture();
     // Set up audio while the join gesture is active, before signaling completes.
-    await mesh.join({ url: `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/signal`,
+    await mesh.join({ url: location.href,
       room: $('room').value.trim(), name: $('name').value.trim(), stream: local });
     joined = true;
     microphone = $('microphone').checked; camera = $('camera').checked && local.getVideoTracks().length > 0;

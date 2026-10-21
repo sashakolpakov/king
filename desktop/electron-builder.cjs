@@ -6,14 +6,21 @@ module.exports = {
   extraMetadata: { main: 'desktop/main.cjs' },
   asar: true,
   npmRebuild: false,
+  beforePack: 'desktop/runtime/before-pack.cjs',
   files: [
     'desktop/main.cjs', 'desktop/preload.cjs', 'desktop/dashboard.*', 'desktop/assets/**',
+    'desktop/runtime.cjs', 'desktop/runtime/lock.json', 'codecs/wlvc.js', 'codecs/wlvc.wasm', 'codecs/wlvc-build.json',
     'server/**', 'public/**', 'src/**', 'shared/**', 'package.json', 'LICENSE',
   ],
+  extraResources: [{ from: 'server/php', to: 'php-head', filter: ['**/*.php', 'upstream/provenance.json', 'native/**', 'README.md'] }],
   artifactName: '${productName}-${version}-${os}-${arch}.${ext}',
   mac: {
     category: 'public.app-category.social-networking',
     icon: 'desktop/assets/icon.icns',
+    minimumSystemVersion: '13.0',
+    extraResources: [{ from: process.env.KINGRT_RUNTIME_DIR || '.kingrt/runtime/darwin-${arch}/php-runtime', to: 'php-runtime' }],
+    // Native runtime files are signed and hashed by seal.cjs before packaging.
+    signIgnore: ['/php-runtime/'],
     target: ['dmg', 'zip'],
     identity: process.env.KINGRT_MAC_SIGN_IDENTITY || '-',
     hardenedRuntime: Boolean(process.env.KINGRT_MAC_SIGN_IDENTITY && process.env.KINGRT_MAC_SIGN_IDENTITY !== '-'),
@@ -23,7 +30,8 @@ module.exports = {
     extendInfo: { NSLocalNetworkUsageDescription: 'KingRT hosts a browser call on your local network.' },
   },
   dmg: { title: '${productName} ${version}' },
-  win: { target: ['nsis'], icon: 'desktop/assets/icon.ico' },
+  win: { target: ['nsis'], icon: 'desktop/assets/icon.ico',
+    extraResources: [{ from: process.env.KINGRT_RUNTIME_DIR || '.kingrt/runtime/win32-${arch}/php-runtime', to: 'php-runtime' }] },
   nsis: {
     oneClick: false, perMachine: false, allowElevation: true,
     allowToChangeInstallationDirectory: true, createDesktopShortcut: true,
@@ -32,6 +40,7 @@ module.exports = {
   },
   linux: {
     target: ['AppImage', 'deb'], icon: 'desktop/assets/icon.png',
+    extraResources: [{ from: process.env.KINGRT_RUNTIME_DIR || '.kingrt/runtime/linux-${arch}/php-runtime', to: 'php-runtime' }],
     executableName: 'kingrt',
     syncDesktopName: true,
     category: 'Network', synopsis: 'Host a browser call on your local network',

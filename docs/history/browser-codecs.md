@@ -1,6 +1,11 @@
-# Opus audio and measurement scope
+# Historical browser-codec prototype
 
-The integrated [audio codecs](../src/codecs/opus.js) accept mono 16 kHz PCM16 capture blocks: 640 samples every 40 ms. A supporting coordinator carries codec capabilities as admission metadata and broadcasts later capability changes without changing topology or edge generations. Clients discover `joinCapabilities` before adding that optional join field; older heads use gossip presence. An unknown or incapable listener forces PCM. Compressed audio has its own `KIND.OPUS` discriminator, and both codecs share one audio sequence group.
+Superseded on 21 October 2026. This describes the discarded Opus/VP8 prototype,
+not the current original KingRT/WLVC runtime. Referenced runtime files and tests
+were removed; the Git history preserves them. Historical evidence is archived
+under `test-results/legacy-browser-codecs/`.
+
+The prototype's `src/codecs/opus.js` accepted mono 16 kHz PCM16 capture blocks: 640 samples every 40 ms. A supporting coordinator carries codec capabilities as admission metadata and broadcasts later capability changes without changing topology or edge generations. Clients discover `joinCapabilities` before adding that optional join field; older heads use gossip presence. An unknown or incapable listener forces PCM. Compressed audio has its own `KIND.OPUS` discriminator, and both codecs share one audio sequence group.
 
 The installed-browser integration test verifies real gossip transport, generated-tone output, mute/resume, a legacy listener forcing PCM, Opus returning after that listener leaves, and recovery to audible PCM after native decoder failure. Its aggregate report is [`test-results/audio-codec-proof.json`](../test-results/audio-codec-proof.json). This is one-Mac browser evidence, not ten-device Wi-Fi validation.
 

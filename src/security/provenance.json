@@ -1,0 +1,23 @@
+{
+  "upstreamCommit": "1c438d82c8b240ce0c42e193b729fbc15e8316ce",
+  "sources": {
+    "session.js": {
+      "upstreamPath": "demo/video-chat/frontend-vue/src/domain/realtime/media/security.ts",
+      "upstreamSha256": "353445c8d6de760b660cf3ef5a4b56a5caa31781d679ecbc5f72419f90200e40"
+    },
+    "core.js": {
+      "upstreamPath": "demo/video-chat/frontend-vue/src/domain/realtime/media/securityCore.ts",
+      "upstreamSha256": "c957eedea3330bb02f33683ae3b65f4ca07bf3fd3a8f90542973a1c6d68c8fb2"
+    }
+  },
+  "distinction": "Restored JavaScript is adapted from the original TypeScript and is not claimed byte-identical to those source files. The local session result-format patch does not change AES/X25519/HKDF, protected headers or KPMF bytes. The default result retains its original four fields; gossip explicitly requests the optional envelope-only result.",
+  "sessionBaselineJavaScriptSha256": "d8a6bb9274e2cae211455fc45412a98c27e5d92101fdf20c09f83ce1e59fc51c",
+  "sessionPatchedJavaScriptSha256": "282d85189d4330b18ec45c59e883bbe5ad25d2d722d25c016e6ed5e4054dd6a1",
+  "localPatches": [
+    {
+      "file": "patches/0001-optional-binary-result.patch",
+      "sha256": "3e942565e46e1a97e998c9cf333e9e0e5d14370b0470e1523c2953cad53ede1d"
+    }
+  ],
+  "gossipAdapter": "Owns bounded queues and lifecycle. Reuses original IIBINEncoder scratch storage and a non-streaming fatal UTF-8 key decoder. Separate hello and authenticated sender-key caches retain at most two records per admitted sender, pin installed wrapping/receiver CryptoKey identities in an active peer, and clear on roster changes/close. An independent authenticated epoch floor includes pending-key imports, survives peer replacement and retained-member roster changes, and clears on departure/close. Pinned duplicate hellos may elicit a rate-limited current-key-only reply to recover packet loss. A synchronous roster-revision readiness barrier blocks protection until local membership rotation completes. Original cryptographic math, frame replay state and wire bytes are unchanged. PHP assigns a unique single-device guest ID per admission, not account multi-device identities."
+}

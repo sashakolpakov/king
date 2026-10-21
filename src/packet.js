@@ -1,143 +1,184 @@
-// A small, bounded binary envelope shared by every gossip hop. Media never
-// travels through the coordinator; only these packets travel over data channels.
-export const HEADER_BYTES = 48;
+import { GOSSIP_IIBIN_CODEC } from './kingrt/gossip.js';
+
+// Original KingRT IIBIN VIDEO_MESSAGE framing, with bounded binary chunks.
+export const KIND = Object.freeze({ AUDIO: 1, PRESENCE: 4, WLVC: 6, CONTROL: 7, CHAT: 8 });
 export const MAX_PACKET_BYTES = 12 * 1024;
 export const MAX_FRAME_BYTES = 512 * 1024;
-export const MAX_CHUNKS = Math.ceil(MAX_FRAME_BYTES / (MAX_PACKET_BYTES - HEADER_BYTES));
-export const DEFAULT_TTL = 8;
-export const KIND = Object.freeze({ AUDIO: 1, VP8: 2, JPEG: 3, PRESENCE: 4, OPUS: 5 });
-export const isAudioKind = kind => kind === KIND.AUDIO || kind === KIND.OPUS;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const CHUNK_BYTES = 6 * 1024;
+export const MAX_CHUNKS = Math.ceil(MAX_FRAME_BYTES / CHUNK_BYTES);
+export const DEFAULT_TTL = 6;
+// Ten supervised peers can temporarily form a path after link failures.
+export const MAX_TTL = 9;
+export const isAudioKind = kind => kind === KIND.AUDIO;
+export const isPeerId = value => typeof value === 'string' && /^[1-9][0-9]{0,14}$/.test(value) && Number.isSafeInteger(Number(value));
+const kinds = new Set(Object.values(KIND));
+const tracks = { [KIND.AUDIO]: 'audio', [KIND.WLVC]: 'video', [KIND.PRESENCE]: 'presence', [KIND.CONTROL]: 'security', [KIND.CHAT]: 'chat' };
+const codecs = { [KIND.AUDIO]: 'king_pcm16', [KIND.WLVC]: 'wlvc_wasm', [KIND.PRESENCE]: 'king_presence', [KIND.CONTROL]: 'king_security', [KIND.CHAT]: 'king_chat' };
+const strictUtf8 = new TextDecoder('utf-8', { fatal: true });
 
-export function isPeerId(value) { return typeof value === 'string' && UUID.test(value); }
-
-function writeId(bytes, id) {
-  const hex = id.replaceAll('-', '');
-  for (let index = 0; index < 16; index++) bytes[30 + index] = parseInt(hex.slice(index * 2, index * 2 + 2), 16);
+// Guard the unchanged upstream generic decoder before it can recurse or allocate
+// from untrusted lengths. The parser still comes from KingRT, not a replacement.
+export function validateIibin(buffer) {
+  if (!(buffer instanceof ArrayBuffer) || buffer.byteLength < 16 || buffer.byteLength > MAX_PACKET_BYTES) return false;
+  const view = new DataView(buffer), bytes = new Uint8Array(buffer);
+  let at = 0, remaining = 2048;
+  const need = count => { if (count < 0 || at + count > bytes.length) throw Error('truncated_iibin'); };
+  const u8 = () => { need(1); return bytes[at++]; };
+  const u32 = () => { need(4); const n = view.getUint32(at, true); at += 4; return n; };
+  const skip = count => { need(count); at += count; };
+  const string = key => {
+    const count = u32(); need(count);
+    if (key && count > 128) throw Error('oversize_iibin_key');
+    const text = strictUtf8.decode(bytes.subarray(at, at + count)); at += count;
+    if (key && ['__proto__', 'prototype', 'constructor'].includes(text)) throw Error('unsafe_iibin_key');
+    return text;
+  };
+  const value = depth => {
+    if (depth > 12 || --remaining < 0) throw Error('complex_iibin');
+    switch (u8()) {
+      case 0: return;
+      case 1: if (u8() > 1) throw Error('invalid_boolean'); return;
+      case 2: skip(1); return;
+      case 3: skip(2); return;
+      case 4: skip(4); return;
+      case 5: case 7: case 12:
+        need(8); if (!Number.isFinite(view.getFloat64(at, true))) throw Error('nonfinite_iibin'); skip(8); return;
+      case 8: string(false); return;
+      case 9: skip(u32()); return;
+      case 10: case 11: {
+        const object = bytes[at - 1] === 11, count = u32();
+        if (count > (object ? 64 : 128)) throw Error('complex_iibin');
+        const keys = new Set();
+        for (let index = 0; index < count; index++) {
+          if (object) { const key = string(true); if (keys.has(key)) throw Error('duplicate_iibin_key'); keys.add(key); }
+          value(depth + 1);
+        }
+        return;
+      }
+      default: throw Error('unknown_iibin_value');
+    }
+  };
+  try {
+    if (u8() !== 73 || u8() !== 73 || u8() !== 66 || u8() !== 1 || u8() !== 5) return false;
+    const id = u8(); if (id > 1) return false; if (id) string(false);
+    need(8); if (!Number.isFinite(view.getFloat64(at, true))) return false; skip(8);
+    value(0);
+    if (u8() !== 1) return false; value(0);
+    return at === bytes.length;
+  } catch { return false; }
 }
 
-function readId(bytes) {
-  let hex = '';
-  for (let index = 30; index < 46; index++) hex += bytes[index].toString(16).padStart(2, '0');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+export function encodeGossipMessage(message) {
+  const buffer = GOSSIP_IIBIN_CODEC.encode(message);
+  if (buffer.byteLength > MAX_PACKET_BYTES) throw new RangeError('IIBIN packet exceeds limits');
+  return buffer;
+}
+export function decodeGossipMessage(buffer) {
+  if (!validateIibin(buffer)) return null;
+  try { return GOSSIP_IIBIN_CODEC.decode(buffer); } catch { return null; }
 }
 
-export function fragmentFrame({ origin, sequence, kind, payload, timestamp = 0, width = 0, height = 0, sampleRate = 16000, key = false, ttl = DEFAULT_TTL }) {
-  if (!isPeerId(origin)) throw new TypeError('Invalid media origin');
-  if (!Object.values(KIND).includes(kind)) throw new TypeError('Invalid media kind');
+// Original forwarding sends identical bytes to several neighbors. Retain only
+// the last serialization, validate all fields/bytes, and return an owned copy.
+// The original codec still creates every cache miss and defines the wire format.
+export class GossipPacketEncoder {
+  encode(message) {
+    const keys = Object.keys(message), payload = message.protected_frame_bytes, previous = this.previous;
+    const cacheable = message.timestamp > 0 && payload instanceof Uint8Array &&
+      keys.every(key => key === 'protected_frame_bytes' || message[key] === null || typeof message[key] !== 'object');
+    if (cacheable && previous && keys.length === previous.keys.length &&
+      keys.every((key, index) => key === previous.keys[index] && (key === 'protected_frame_bytes' || message[key] === previous.values[index])) &&
+      payload.length === previous.payload.length && payload.every((byte, index) => byte === previous.payload[index])) {
+      this.hits = (this.hits || 0) + 1; return previous.buffer.slice(0);
+    }
+    const buffer = encodeGossipMessage(message); this.misses = (this.misses || 0) + 1;
+    this.previous = cacheable ? { keys, values: keys.map(key => message[key]), payload: payload.slice(), buffer } : null;
+    return buffer.slice(0);
+  }
+  clear() { this.previous = null; }
+}
+
+export function fragmentMessages({ origin, sequence, kind, payload, timestamp = 0, width = 0, height = 0, sampleRate = 16000, key = false, ttl = DEFAULT_TTL }) {
+  if (!isPeerId(origin) || !kinds.has(kind)) throw new TypeError('Invalid KingRT media origin or kind');
   const data = payload instanceof Uint8Array ? payload : new Uint8Array(payload);
   if (!data.byteLength || data.byteLength > MAX_FRAME_BYTES) throw new RangeError('Media frame exceeds limits');
-  if (!Number.isFinite(timestamp) || timestamp < 0 || !Number.isInteger(ttl) || ttl < 1 || ttl > DEFAULT_TTL) throw new RangeError('Invalid media timing');
-  const size = MAX_PACKET_BYTES - HEADER_BYTES;
-  const count = Math.ceil(data.byteLength / size);
-  const packets = [];
-  for (let index = 0; index < count; index++) {
-    const chunk = data.subarray(index * size, (index + 1) * size);
-    const bytes = new Uint8Array(HEADER_BYTES + chunk.byteLength);
-    const view = new DataView(bytes.buffer);
-    view.setUint16(0, 0x4b52);
-    bytes[2] = 1;
-    bytes[3] = kind;
-    bytes[4] = ttl;
-    bytes[5] = key ? 1 : 0;
-    view.setUint16(6, index);
-    view.setUint16(8, count);
-    view.setUint16(10, width);
-    view.setUint16(12, height);
-    view.setUint32(14, data.byteLength);
-    view.setUint32(18, sequence >>> 0);
-    view.setFloat64(22, timestamp);
-    writeId(bytes, origin);
-    view.setUint16(46, sampleRate);
-    bytes.set(chunk, HEADER_BYTES);
-    packets.push(bytes.buffer);
-  }
-  return packets;
+  if (!Number.isSafeInteger(sequence) || sequence < 0 || sequence > 0xffffffff || !Number.isFinite(timestamp) || timestamp < 0 || !Number.isInteger(ttl) || ttl < 1 || ttl > MAX_TTL) throw new RangeError('Invalid media sequence or timing');
+  const count = Math.ceil(data.byteLength / CHUNK_BYTES);
+  return Array.from({ length: count }, (_, index) => ({
+    // The historical wire type is retained; no SFU or head receives these data.
+    type: 'sfu/frame', lane: kind === KIND.CONTROL ? 'ops' : 'data', protocol_version: 2,
+    publisher_id: origin, publisher_user_id: origin, track_id: tracks[kind],
+    media_generation: 1, frame_sequence: sequence * MAX_CHUNKS + index,
+    frame_id: `${origin}:${tracks[kind]}:1:${sequence * MAX_CHUNKS + index}`,
+    ttl, timestamp, frame_type: key ? 'keyframe' : 'delta', codec_id: codecs[kind],
+    protection_mode: kind === KIND.CONTROL ? 'key_exchange' : 'protected',
+    king_media_kind: kind, media_frame_sequence: sequence,
+    chunk_index: index, chunk_count: count, total_bytes: data.byteLength,
+    width, height, sample_rate: sampleRate,
+    protected_frame_bytes: data.slice(index * CHUNK_BYTES, (index + 1) * CHUNK_BYTES),
+  }));
 }
+export function fragmentFrame(frame) { return fragmentMessages(frame).map(encodeGossipMessage); }
 
-export function parsePacket(buffer) {
-  if (!(buffer instanceof ArrayBuffer) || buffer.byteLength <= HEADER_BYTES || buffer.byteLength > MAX_PACKET_BYTES) return null;
-  const view = new DataView(buffer);
-  const bytes = new Uint8Array(buffer);
-  if (view.getUint16(0) !== 0x4b52 || bytes[2] !== 1 || !Object.values(KIND).includes(bytes[3]) || bytes[4] > DEFAULT_TTL || bytes[5] > 1) return null;
-  const index = view.getUint16(6);
-  const count = view.getUint16(8);
-  const total = view.getUint32(14);
-  const size = MAX_PACKET_BYTES - HEADER_BYTES;
-  if (!total || total > MAX_FRAME_BYTES || !count || count > MAX_CHUNKS || index >= count || count !== Math.ceil(total / size)) return null;
-  const expected = index === count - 1 ? total - index * size : size;
-  if (buffer.byteLength !== HEADER_BYTES + expected) return null;
-  const timestamp = view.getFloat64(22);
-  const width = view.getUint16(10);
-  const height = view.getUint16(12);
-  const kind = bytes[3];
-  const sampleRate = view.getUint16(46);
-  if (!Number.isFinite(timestamp) || timestamp < 0) return null;
-  if ((kind === KIND.VP8 || kind === KIND.JPEG) && (!width || !height || width > 1920 || height > 1080)) return null;
-  if (kind === KIND.AUDIO && (sampleRate !== 16000 || total > 6400 || total % 2)) return null;
-  // One negotiated mono 40 ms Opus packet, never PCM bytes under this kind.
-  if (kind === KIND.OPUS && (![16000, 48000].includes(sampleRate) || total > 1275 || width || height || count !== 1 || bytes[5])) return null;
-  if (kind === KIND.PRESENCE && total > 4096) return null;
-  const origin = readId(bytes);
-  const sequence = view.getUint32(18);
-  return { origin, sequence, kind, ttl: bytes[4], key: bytes[5] === 1, index, count, total, timestamp, width, height, sampleRate, payload: bytes.subarray(HEADER_BYTES), id: `${origin}:${kind}:${sequence}:${index}`, frameId: `${origin}:${kind}:${sequence}` };
+export function packetFromMessage(message) {
+  if (!message || message.type !== 'sfu/frame' || message.protocol_version !== 2 || !isPeerId(message.publisher_id) || message.publisher_user_id !== message.publisher_id) return null;
+  const kind = message.king_media_kind, sequence = message.media_frame_sequence;
+  const index = message.chunk_index, count = message.chunk_count, total = message.total_bytes, payload = message.protected_frame_bytes;
+  if (!kinds.has(kind) || message.track_id !== tracks[kind] || message.codec_id !== codecs[kind] || message.media_generation !== 1) return null;
+  if (!Number.isInteger(sequence) || sequence < 0 || sequence > 0xffffffff || !Number.isInteger(index) || !Number.isInteger(count) || !Number.isInteger(total) || total <= 0 || total > MAX_FRAME_BYTES) return null;
+  if (count !== Math.ceil(total / CHUNK_BYTES) || index < 0 || index >= count || message.frame_sequence !== sequence * MAX_CHUNKS + index) return null;
+  if (!(payload instanceof Uint8Array) || payload.length !== Math.min(CHUNK_BYTES, total - index * CHUNK_BYTES)) return null;
+  if (!Number.isInteger(message.ttl) || message.ttl < 0 || message.ttl > MAX_TTL || !Number.isFinite(message.timestamp) || message.timestamp < 0) return null;
+  const width = message.width, height = message.height, sampleRate = message.sample_rate;
+  if (![width, height, sampleRate].every(Number.isInteger) || width < 0 || height < 0 || width > 320 || height > 192 || sampleRate !== 16000) return null;
+  if (kind === KIND.WLVC ? !width || !height : width || height) return null;
+  if (!['keyframe', 'delta'].includes(message.frame_type) || message.protection_mode !== (kind === KIND.CONTROL ? 'key_exchange' : 'protected')) return null;
+  const origin = message.publisher_id, frameId = `${origin}:${kind}:${sequence}`;
+  return { origin, sequence, kind, ttl: message.ttl, key: message.frame_type === 'keyframe', index, count, total,
+    timestamp: message.timestamp, width, height, sampleRate, payload, id: `${frameId}:${index}`, frameId, message };
 }
-
+export function parsePacket(buffer) { return packetFromMessage(decodeGossipMessage(buffer)); }
 export function forwardPacket(buffer) {
   const packet = parsePacket(buffer);
-  if (!packet || packet.ttl < 1) return null;
-  const copy = buffer.slice(0);
-  new Uint8Array(copy)[4]--;
-  return copy;
+  return packet && packet.ttl > 0 ? encodeGossipMessage({ ...packet.message, ttl: packet.ttl - 1 }) : null;
 }
 
-// Expiry and hard caps both matter: a live sender must not grow memory forever.
 export class SeenPackets {
-  constructor({ max = 32768, lifetime = 8000 } = {}) { this.max = max; this.lifetime = lifetime; this.entries = new Map(); }
+  // A congested SCTP path can deliver an old duplicate after eight seconds.
+  // Keep that forwarding guard longer than the controller's 512-entry history;
+  // the independent entry cap still bounds memory in a busy room.
+  constructor({ max = 32768, lifetime = 30000 } = {}) { this.max = max; this.lifetime = lifetime; this.entries = new Map(); }
   accept(id, now = Date.now()) {
     const previous = this.entries.get(id);
     if (previous !== undefined && now - previous < this.lifetime) return false;
-    this.entries.delete(id);
-    this.entries.set(id, now);
+    this.entries.delete(id); this.entries.set(id, now);
     while (this.entries.size > this.max) this.entries.delete(this.entries.keys().next().value);
-    this.prune(now);
-    return true;
+    this.prune(now); return true;
   }
-  prune(now = Date.now()) {
-    for (const [key, time] of this.entries) { if (now - time < this.lifetime) break; this.entries.delete(key); }
-  }
+  prune(now = Date.now()) { for (const [key, time] of this.entries) { if (now - time < this.lifetime) break; this.entries.delete(key); } }
   clear() { this.entries.clear(); }
 }
-
 export class FrameAssembler {
   constructor({ maxFrames = 128, maxBytes = 4 * 1024 * 1024, lifetime = 2000 } = {}) {
-    this.maxFrames = maxFrames; this.maxBytes = maxBytes; this.lifetime = lifetime;
-    this.frames = new Map(); this.bytes = 0;
+    this.maxFrames = maxFrames; this.maxBytes = maxBytes; this.lifetime = lifetime; this.frames = new Map(); this.bytes = 0;
   }
   remove(id) { const frame = this.frames.get(id); if (frame) { this.bytes -= frame.receivedBytes; this.frames.delete(id); } }
   push(packet, now = Date.now()) {
     this.prune(now);
     let frame = this.frames.get(packet.frameId);
-    if (frame && (frame.packet.total !== packet.total || frame.packet.count !== packet.count || frame.packet.timestamp !== packet.timestamp || frame.packet.width !== packet.width || frame.packet.height !== packet.height || frame.packet.key !== packet.key)) {
-      this.remove(packet.frameId); return null;
-    }
+    if (frame && ['total', 'count', 'timestamp', 'width', 'height', 'key', 'sampleRate'].some(key => frame.packet[key] !== packet[key])) { this.remove(packet.frameId); return null; }
     if (!frame) {
       while (this.frames.size >= this.maxFrames) this.remove(this.frames.keys().next().value);
-      frame = { packet, started: now, chunks: new Map(), receivedBytes: 0 };
-      this.frames.set(packet.frameId, frame);
+      const { message, payload, ...metadata } = packet;
+      frame = { packet: metadata, started: now, chunks: new Map(), receivedBytes: 0 }; this.frames.set(packet.frameId, frame);
     }
     if (frame.chunks.has(packet.index)) return null;
-    // Copy just the payload rather than retaining a whole transport buffer.
-    frame.chunks.set(packet.index, packet.payload.slice());
-    frame.receivedBytes += packet.payload.byteLength;
-    this.bytes += packet.payload.byteLength;
+    frame.chunks.set(packet.index, packet.payload.slice()); frame.receivedBytes += packet.payload.byteLength; this.bytes += packet.payload.byteLength;
     while (this.bytes > this.maxBytes && this.frames.size) this.remove(this.frames.keys().next().value);
     if (!this.frames.has(packet.frameId) || frame.chunks.size !== packet.count) return null;
     const data = new Uint8Array(packet.total);
-    let offset = 0;
-    for (let index = 0; index < packet.count; index++) { data.set(frame.chunks.get(index), offset); offset += frame.chunks.get(index).byteLength; }
-    this.remove(packet.frameId);
-    return { ...packet, payload: data };
+    for (let index = 0; index < packet.count; index++) data.set(frame.chunks.get(index), index * CHUNK_BYTES);
+    this.remove(packet.frameId); return { ...frame.packet, payload: data };
   }
   prune(now = Date.now()) { for (const [id, frame] of this.frames) if (now - frame.started > this.lifetime) this.remove(id); }
   removeOrigin(origin) { for (const [id, frame] of this.frames) if (frame.packet.origin === origin) this.remove(id); }

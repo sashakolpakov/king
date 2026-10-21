@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { MeshClient } from '../src/mesh.js';
 
-const LOW = '00000000-0000-4000-8000-000000000001';
-const HIGH = '00000000-0000-4000-8000-000000000002';
+const LOW = '1';
+const HIGH = '2';
 const LINK = '00000000-0000-4000-8000-000000000003';
 const deferred = () => {
   let resolve;

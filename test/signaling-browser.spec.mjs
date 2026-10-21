@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { createHost } from '../server/host.mjs';
+import { resolvePhpRuntime } from '../desktop/runtime.cjs';
 
 test('sandboxed Chrome connects synthetic peers across HTTP and HTTPS origins', { timeout: 40_000 }, async t => {
   const mode = process.env.KINGRT_SIGNALING_BROWSER || (process.platform === 'darwin' ? 'chrome' : 'chromium');
@@ -12,7 +14,8 @@ test('sandboxed Chrome connects synthetic peers across HTTP and HTTPS origins', 
   const dataDir = await mkdtemp(join(tmpdir(), 'kingrt-signaling-browser-'));
   t.after(() => rm(dataDir, { recursive: true, force: true }));
   const signals = [];
-  const head = await createHost({ port: 0, httpsPort: 0, host: '127.0.0.1', dataDir, audit: { onEvent: event => {
+  const runtime = resolvePhpRuntime({ packaged: false, root: fileURLToPath(new URL('../', import.meta.url)) });
+  const head = await createHost({ ...runtime, port: 0, httpsPort: 0, host: '127.0.0.1', dataDir, audit: { onEvent: event => {
     if (event.event.startsWith('signal_')) signals.push(event);
   } } });
   await head.start(); t.after(() => head.stop());
@@ -92,7 +95,9 @@ test('sandboxed Chrome connects synthetic peers across HTTP and HTTPS origins', 
     assert.ok(!/--no-sandbox(?:\s|$)/.test(command), 'browser sandbox must remain enabled');
     await version.close();
   }
-  const proof = { at: new Date().toISOString(), mode, browser: browser.version(), separateProcesses, sandbox: true, syntheticMedia: true, observations, signals, errors };
+  const health = await fetch(`http://127.0.0.1:${head.address().port}/health`).then(result => result.json());
+  assert.equal(health.socketRuntime, 'king'); assert.equal(health.kingExtensionUsed, true);
+  const proof = { at: new Date().toISOString(), mode, browser: browser.version(), separateProcesses, sandbox: true, syntheticMedia: true, health, observations, signals, errors };
   await mkdir('test-results', { recursive: true });
   await writeFile(`test-results/signaling-${mode}${separateProcesses ? '-processes' : ''}.json`, JSON.stringify(proof, null, 2));
   console.log('SIGNALING_BROWSER_PROOF', JSON.stringify(proof));
