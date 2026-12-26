@@ -15,4 +15,5 @@
   <symbol id="link" viewBox="0 0 24 24"><path d="m9 15 6-6M7 12l-2 2a4 4 0 1 0 5 6l4-4m3-4 2-2a4 4 0 0 0-5-6l-4 4"/></symbol>
   <symbol id="leave" viewBox="0 0 24 24"><path d="M2 15v-3c0-6 20-6 20 0v3q0 1-1 1l-4-1q-1 0-1-1v-2a13 13 0 0 0-8 0v2q0 1-1 1l-4 1q-1 0-1-1Z"/></symbol>
   <symbol id="send" viewBox="0 0 24 24"><path d="m3 10 18-7-7 18-3-8-8-3Zm8 3L21 3"/></symbol>
+  <symbol id="sliders" viewBox="0 0 24 24"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></symbol>
 </svg>

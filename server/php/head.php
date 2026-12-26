@@ -322,6 +322,10 @@ final class KingrtPhpHead
     }
 }
 
+// Requiring the head supplies the admission and topology controller to other
+// transports. Only invoking this file directly should start the CLI listeners.
+if (realpath($_SERVER['SCRIPT_FILENAME']) !== __FILE__) return;
+
 try {
     $options = json_decode(getenv('KINGRT_PHP_OPTIONS') ?: '{}', true, 32, JSON_THROW_ON_ERROR);
     if (!is_array($options)) throw new InvalidArgumentException('Invalid PHP head options');

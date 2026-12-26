@@ -29,13 +29,23 @@ Choose `arm64` for Apple silicon and ARM computers; choose `x64` (also called `a
 
 Local calling uses `http://localhost:8080`, which browsers permit for camera access. Guest links use HTTPS on port 8443. Each installation creates its own persistent local certificate; guests must trust its public certificate to use camera and microphone reliably. The dashboard exports a public `.cer` certificate through a save dialog; private keys are excluded. See [network setup](../docs/network.md) for certificate installation steps and connectivity limits.
 
-Port conflicts appear in the dashboard. Change the HTTP and HTTPS ports under **Server settings** and select **Start / apply settings**. These settings persist between launches. `KINGRT_PORT` and `KINGRT_HTTPS_PORT` override saved ports when launching from a shell.
+When an HTTP or HTTPS port is busy, choose **Use free ports for this session**.
+The host picks two available ports and displays fresh invites. Send guests the
+new links. Your saved settings still apply on restart.
+
+To make a permanent change, update the HTTP and HTTPS ports under **Server settings** and select **Start / apply settings**. These settings persist between launches. `KINGRT_PORT` and `KINGRT_HTTPS_PORT` override saved ports when launching from a shell.
 
 Advanced network configuration also applies to desktop launches: `KINGRT_LOCAL_STUN=0` disables the local UDP discovery service, and `KINGRT_STUN_PORT=3478` selects a fixed UDP port for a firewall rule. The default `0` chooses a free UDP port. Set these environment variables when launching KingRT from a shell.
 
 The dashboard exposes network addresses and starts or stops the coordinator. Media and microphone permissions belong to the system browser. Quitting disconnects signaling and releases the ports. Windows uninstallation preserves local settings and certificates; remove the application's user data directory if you need to reset the host identity.
 
-## Check a local package
+## Build and check a local Mac package
+
+After installing dependencies and preparing the sealed native runtime, run
+`npm run dist:local` on the target Mac. It uses the installed Electron
+distribution and the system archive tools, replaces the same-version local
+build in `release/`, verifies the unpacked and extracted app signatures, then
+checks the bundled sources and native runtime. It does not publish the build.
 
 Run these commands from the project root for builds placed in `release/`.
 The first checks the packaged source and ZIP contents. The second requires a

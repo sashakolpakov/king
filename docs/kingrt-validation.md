@@ -90,6 +90,17 @@ are superseded. Linux
 needs actual target execution; a Windows host needs a real native King port.
 Windows browser guests do not need PHP or King installed.
 
+## Testing repaired calls without sockets
+
+`node --test test/encrypted-chat.test.mjs` uses the shared planner and ten
+MeshClient instances. With a sealed native runtime, set
+`KINGRT_TEST_PHP_CHAT=1` to also test the PHP controller’s session admission,
+repair and neighbor hints. The clients exchange keys over queued IIBIN packets
+and send encrypted messages in each direction, before and after repair to a
+nine-hop path. Both stages check for 90 distinct deliveries, duplicate
+suppression and exclusion of failed links. These tests use in-memory transport.
+They do not measure WebRTC connectivity, latency or capacity.
+
 ## Open acceptance work
 
 - Actual browser Opus quality, physical audibility and combined video/audio CPU.

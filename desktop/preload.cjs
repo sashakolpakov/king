@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('kingrtHost', {
   state: () => ipcRenderer.invoke('kingrt:get-state'),
   start: settings => ipcRenderer.invoke('kingrt:start', settings),
+  useFreePorts: () => ipcRenderer.invoke('kingrt:free-ports'),
   stop: () => ipcRenderer.invoke('kingrt:stop'),
   open: link => ipcRenderer.invoke('kingrt:open', link),
   copy: link => ipcRenderer.invoke('kingrt:copy', link),

@@ -1,4 +1,5 @@
 import { KIND } from './media-kinds.js';
+import { createDevicePicker } from './device-picker.js';
 import { MeshClient } from './mesh.js';
 import { captureConstraints } from './media.js';
 import { newRoom, readRoom, roomName, roomLinks, isLoopback } from './rooms.js';
@@ -56,6 +57,21 @@ function toast(message) {
   toastTimer = setTimeout(() => $('toast').hidden = true, 4500);
 }
 
+const picker = createDevicePicker({
+  $, activeMedia: () => joined ? mesh.media : null, notify: toast,
+  async switchSource(kind, id) {
+    if (!joined) {
+      // A preview belongs to the previously selected devices. Never open a new
+      // camera or microphone just because a lobby setting changed.
+      if (stream) releaseDevices();
+      $('join-error').textContent = '';
+      return;
+    }
+    const local = await mesh.enableDevice(kind, id);
+    if (joined && stream === local && kind === 'video') $('local-video').srcObject = local;
+  },
+});
+
 let meterContext, meterFrame;
 function stopMeter() {
   cancelAnimationFrame(meterFrame);
@@ -84,7 +100,7 @@ function startMeter(local) {
 
 function lockLobby(busy, progress = '') {
   const disabled = busy || !window.isSecureContext;
-  for (const field of [...$('join-form').elements, ...devices, $('preview-button')]) field.disabled = disabled;
+  for (const field of [...$('join-form').elements, ...devices, $('preview-button'), $('lobby-devices')]) field.disabled = disabled;
   $('cancel').hidden = !busy;
   $('cancel').disabled = false;
   $('listen').hidden = busy;
@@ -133,11 +149,12 @@ async function capture(request) {
   if (!mic && !camera) return new MediaStream();
   if (!navigator.mediaDevices?.getUserMedia) throw Error('Device access is unavailable. You can still join as a listener.');
   try {
-    return await navigator.mediaDevices.getUserMedia(captureConstraints(mic, camera));
+    return await navigator.mediaDevices.getUserMedia(captureConstraints(mic, camera, picker.selected));
   } catch (error) {
     if (request !== pending) throw error;
-    if (error.name === 'NotFoundError' && mic && camera) {
-      const local = await navigator.mediaDevices.getUserMedia(captureConstraints(true, false));
+    if (error.name === 'OverconstrainedError') throw Error('A selected device is unavailable. Open device settings and choose a different input.');
+    if (error.name === 'NotFoundError' && mic && camera && !picker.selected.video) {
+      const local = await navigator.mediaDevices.getUserMedia(captureConstraints(true, false, picker.selected));
       if (request === pending) {
         $('camera').checked = false;
         toast('Camera unavailable. Using your microphone only.');
@@ -242,19 +259,24 @@ async function toggleDevice(button, kind) {
   if (!joined || button.disabled) return;
   const session = mesh.session;
   button.disabled = true;
+  $('call-devices').disabled = true;
   try {
     if (kind === 'audio' && mesh.media.microphone) mesh.setMicrophone(false);
     else if (kind === 'video' && mesh.media.camera) mesh.setCamera(false);
     else {
-      const local = await mesh.enableDevice(kind);
+      const local = await mesh.enableDevice(kind, picker.forEnable(kind));
       if (session !== mesh.session || !joined) return;
+      picker.enabled(kind);
       if (kind === 'video') $('local-video').srcObject = local;
     }
     updateControls();
   } catch (error) {
     if (joined && session === mesh.session && error.name !== 'AbortError') toast(error.message);
   } finally {
-    if (session === mesh.session) button.disabled = false;
+    if (session === mesh.session) {
+      button.disabled = false;
+      $('call-devices').disabled = $('toggle-mic').disabled || $('toggle-camera').disabled;
+    }
   }
 }
 $('toggle-mic').onclick = event => toggleDevice(event.currentTarget, 'audio');
@@ -274,6 +296,7 @@ async function leave(reason = '') {
   if (!joined) return;
   joined = false;
   $('leave').disabled = true;
+  picker.reset();
   const cleanup = mesh.leave();
   releaseDevices();
   $('local-video').srcObject = null;
@@ -290,7 +313,7 @@ async function leave(reason = '') {
   finally {
     peers = []; selfId = null; renderPeers();
     showCall(false);
-    $('leave').disabled = $('toggle-mic').disabled = $('toggle-camera').disabled = false;
+    $('leave').disabled = $('call-devices').disabled = $('toggle-mic').disabled = $('toggle-camera').disabled = false;
     document.title = 'KingRT · Join a room';
     $('join-error').textContent = reason;
     $('join').focus();
@@ -300,7 +323,7 @@ $('leave').onclick = () => leave();
 window.addEventListener('pagehide', () => {
   pending = null;
   if (joined) leave();
-  else { releaseDevices(); mesh.leave(); lockLobby(false); }
+  else { picker.reset(); releaseDevices(); mesh.leave(); lockLobby(false); }
 });
 
 function showAddress() {
@@ -345,10 +368,42 @@ $('copy-link').onclick = async () => {
 function initials(name) {
   return name.trim().split(/\s+/).slice(0, 2).map(part => Array.from(part)[0]).join('').toUpperCase();
 }
+let pinnedId = null;
+function pinPeer(id) {
+  pinnedId = id;
+  $('tiles').classList.toggle('focused', Boolean(id));
+  $('tiles').scrollTop = 0;
+  for (const [peerId, tile] of tiles) {
+    const pinned = peerId === id;
+    tile.element.classList.toggle('pinned', pinned);
+    tile.pin.setAttribute('aria-pressed', String(pinned));
+    tile.pin.title = pinned ? 'Return to grid' : 'Pin participant';
+  }
+}
+
+// Use levels already computed by the decoder. No extra audio graph or network
+// messages are needed, and muted or stale channels must not stay highlighted.
+let activityTimer;
+function showAudioActivity() {
+  if (document.hidden || !joined) return;
+  const now = Date.now();
+  for (const [id, tile] of tiles) {
+    const audio = mesh.media.audioPeers.get(id);
+    if (audio?.level > .015 && now - audio.lastReceivedAt < 250) tile.loudUntil = now + 280;
+    const active = tile.loudUntil > now && !tile.muted && mesh.peers.get(id)?.microphone === true;
+    if (active === tile.active) continue;
+    tile.active = active;
+    tile.element.classList.toggle('audio-active', active);
+  }
+}
 function renderPeers() {
   const remote = peers.filter(peer => peer.id !== selfId);
+  $('tiles').dataset.guests = String(remote.length);
   const ids = new Set(remote.map(peer => peer.id));
   for (const [id, tile] of tiles) if (!ids.has(id)) { tile.element.remove(); tiles.delete(id); }
+  if (pinnedId && !ids.has(pinnedId)) pinPeer(null);
+  if (joined && remote.length) activityTimer ??= setInterval(showAudioActivity, 125);
+  else { clearInterval(activityTimer); activityTimer = null; }
   for (const peer of remote) {
     let tile = tiles.get(peer.id);
     if (!tile) {
@@ -366,10 +421,18 @@ function renderPeers() {
         mute.setAttribute('aria-label', `${tile.muted ? 'Unmute' : 'Mute'} ${tile.name.textContent} for me`);
         tile.flags.textContent = tile.muted ? 'Muted for you' : peers.find(value => value.id === peer.id)?.microphone === false ? 'Mic off' : '';
       });
-      element.append(placeholder, canvas, label, mute); $('tiles').append(element);
-      tile = { element, placeholder, canvas, name, flags, mute, muted: false, frames: 0, seenAt: Date.now() }; tiles.set(peer.id, tile);
+      const pin = document.createElement('button');
+      pin.className = 'peer-pin'; pin.type = 'button'; pin.title = 'Pin participant';
+      pin.setAttribute('aria-pressed', 'false');
+      pin.onclick = () => pinPeer(peer.id === pinnedId ? null : peer.id);
+      element.append(placeholder, canvas, label, mute, pin); $('tiles').append(element);
+      tile = { element, placeholder, canvas, name, flags, mute, pin, muted: false, active: false, loudUntil: 0, frames: 0, seenAt: Date.now() }; tiles.set(peer.id, tile);
     }
-    tile.name.textContent = peer.name; tile.placeholder.textContent = initials(peer.name);
+    if (tile.name.textContent !== peer.name) {
+      tile.name.textContent = peer.name;
+      tile.placeholder.textContent = initials(peer.name);
+      tile.pin.setAttribute('aria-label', 'Pin ' + peer.name);
+    }
     tile.flags.textContent = tile.muted ? 'Muted for you' : peer.microphone === false ? 'Mic off' : '';
     tile.mute.setAttribute('aria-label', `${tile.muted ? 'Unmute' : 'Mute'} ${peer.name} for me`);
     if (peer.camera === false) tile.canvas.hidden = true;
@@ -380,8 +443,8 @@ function renderPeers() {
 function renderRoomStatus() {
   const remote = peers.filter(peer => peer.id !== selfId);
   const count = `${remote.length + 1} people in the room`;
-  let message = remote.length ? count : 'The room is yours. Invite someone to join.';
-  if (mesh.state === 'reconnecting') message = `${remote.length ? count + ' · ' : ''}Reconnecting to the host…`;
+  let message = remote.length ? count : 'You’re the first here. Invite someone to join.';
+  if (mesh.state === 'reconnecting' || (joined && mesh.state === 'connecting')) message = `${remote.length ? count + ' · ' : ''}Reconnecting to the host…`;
   else if (remote.length) {
     if (mesh.connectivity === 'unreachable') {
       $('room-status').textContent = `${count} · No peer connection is available. Try another network or retry the call.`;
@@ -409,8 +472,9 @@ function renderRoomStatus() {
       const waitingAudio = audioMissing && now - tile.audioExpectedAt >= MEDIA_GRACE_MS;
       const waitingVideo = videoMissing && now - tile.videoExpectedAt >= MEDIA_GRACE_MS;
       const unknown = typeof peer.microphone !== 'boolean' || typeof peer.camera !== 'boolean';
-      if (!channelOpen && (audioExpected || videoExpected || unknown)) connecting = true;
+      if (!channelOpen) connecting = true;
       const waitingConnection = unknown && !audio?.received && !video?.decoded && now - tile.seenAt >= MEDIA_GRACE_MS;
+      if (waitingVideo && !tile.canvas.hidden) tile.canvas.hidden = true;
       if (waitingAudio || waitingVideo || waitingConnection) missing.push({ name: peer.name, audio: waitingAudio, video: waitingVideo, connection: waitingConnection });
       else if (audioMissing || videoMissing || unknown && !channelOpen) connecting = true;
     }
@@ -427,6 +491,11 @@ function renderRoomStatus() {
   if ($('room-status').textContent !== message) $('room-status').textContent = message;
 }
 
+window.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || !joined || event.defaultPrevented || document.querySelector('dialog[open]')) return;
+  if (!$('chat').hidden) setChat(false);
+  else if (pinnedId) pinPeer(null);
+});
 mesh.addEventListener('state', ({ detail }) => {
   if (detail.id) selfId = detail.id;
   if (detail.state === 'error' && joined) { leave(detail.message); return; }
@@ -513,7 +582,6 @@ function setChat(open) {
 }
 $('toggle-chat').onclick = () => setChat($('chat').hidden);
 $('close-chat').onclick = () => setChat(false);
-$('chat').onkeydown = event => { if (event.key === 'Escape') setChat(false); };
 
 function appendMessage(author, text) {
   const log = $('messages');

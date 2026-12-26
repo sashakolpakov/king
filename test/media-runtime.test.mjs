@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { KIND } from '../src/packet.js';
 import { MeshClient, summarizeDescription } from '../src/mesh.js';
-import { MediaRuntime } from '../src/media.js';
+import { MediaRuntime, captureConstraints } from '../src/media.js';
 const origin = '2';
 const make = (overrides = {}) => ({ origin, sequence: 17, kind: KIND.AUDIO, payload: new Uint8Array(1280), width: 0, height: 0, sampleRate: 16000, key: false, timestamp: 87654, ...overrides });
 
@@ -444,7 +444,8 @@ test('transport sampling bounds getStats overlap and ignores a retired media ses
 });
 
 class LocalTrack extends EventTarget {
-  constructor(kind) { super(); this.kind = kind; this.enabled = true; this.readyState = 'live'; }
+  constructor(kind, deviceId) { super(); this.kind = kind; this.deviceId = deviceId; this.enabled = true; this.readyState = 'live'; }
+  getSettings() { return { deviceId: this.deviceId }; }
   stop() { this.readyState = 'ended'; }
   unplug() { this.stop(); this.dispatchEvent(new Event('ended')); }
 }
@@ -457,8 +458,8 @@ class LocalStream {
   removeTrack(track) { this.tracks.delete(track); }
 }
 
-async function deviceFixture(t, getUserMedia, play = async () => {}) {
-  const stream = new LocalStream(), document = new EventTarget(), presence = [];
+async function deviceFixture(t, getUserMedia, play = async () => {}, initial = []) {
+  const stream = new LocalStream(initial), document = new EventTarget(), presence = [];
   document.createElement = tag => tag === 'video' ? { play, pause() {}, readyState: 2 } :
     { getContext: () => ({ drawImage() {}, getImageData: () => ({ data: new Uint8ClampedArray(320 * 192 * 4) }) }) };
   const globals = { location: new URL('https://localhost/'), MediaStream: LocalStream, document, navigator: { mediaDevices: { getUserMedia } } };
@@ -476,6 +477,7 @@ async function deviceFixture(t, getUserMedia, play = async () => {}) {
   t.mock.method(MediaRuntime.prototype, 'startAudio', async function () {
     this.captureNode = node();
     this.audioContext = { createMediaStreamSource: node, createAnalyser: node, close() {} };
+    if (stream.getAudioTracks().length) Object.assign(this, this.createMicrophoneSource(stream.getAudioTracks()));
   });
   mesh.bootstrapSession = async () => {};
   mesh.connect = () => { clearTimeout(mesh.joinTimeout); mesh.initialJoin.resolve(); mesh.initialJoin = null; };
@@ -543,17 +545,128 @@ test('a permission grant after leaving cannot restart capture or publish presenc
   assert.equal(presence.length, 0);
 });
 
-test('leaving during camera initialization immediately releases the pending track', async t => {
-  const ready = Promise.withResolvers(), started = Promise.withResolvers(), track = new LocalTrack('video');
-  const { mesh, stream, presence } = await deviceFixture(t, async () => new LocalStream([track]), () => {
+test('leaving during a camera switch immediately releases both live and pending tracks', async t => {
+  const ready = Promise.withResolvers(), started = Promise.withResolvers();
+  const original = new LocalTrack('video', 'original'), track = new LocalTrack('video', 'new');
+  const acquire = async ({ video }) => new LocalStream([video.deviceId ? track : original]);
+  const { mesh, stream, presence } = await deviceFixture(t, acquire, async function () {
+    if (this.srcObject.getVideoTracks()[0] === original) return;
     started.resolve(); return ready.promise;
   });
-  const request = mesh.enableDevice('video');
+  await mesh.enableDevice('video');
+  const request = mesh.enableDevice('video', 'new');
   await started.promise;
   await mesh.leave();
+  assert.equal(original.readyState, 'ended');
   assert.equal(track.readyState, 'ended');
   ready.resolve();
   await assert.rejects(request, { name: 'AbortError' });
   assert.equal(stream.getTracks().length, 0);
-  assert.equal(presence.length, 0);
+  assert.equal(presence.length, 1, 'only the initial camera became active');
+});
+
+test('device selection only constrains the requested inputs and keeps capture settings', () => {
+  const defaults = captureConstraints(true, true), selected = { audio: 'microphone-1', video: 'camera-3' };
+  assert.deepEqual(captureConstraints(true, true, selected), {
+    audio: { ...defaults.audio, deviceId: { exact: selected.audio } },
+    video: { ...defaults.video, deviceId: { exact: selected.video } },
+  });
+  assert.deepEqual(captureConstraints(false, false, selected), { audio: false, video: false });
+  assert.deepEqual(captureConstraints(true, true, { audio: '', video: '' }), defaults);
+});
+
+test('microphone switching preserves the prior input until setup succeeds and reuses the capture processor', async t => {
+  const original = new LocalTrack('audio', 'built-in'), requests = [], devices = [];
+  const { mesh, stream, presence } = await deviceFixture(t, async ({ video, audio }) => {
+    assert.equal(video, false);
+    const id = audio.deviceId?.exact;
+    requests.push(id);
+    if (id === 'denied') throw new DOMException('Permission denied', 'NotAllowedError');
+    const track = new LocalTrack('audio', id);
+    devices.push(track);
+    return new LocalStream([track]);
+  }, undefined, [original]);
+  const media = mesh.media, source = media.audioSource, processor = media.captureNode;
+  await mesh.enableDevice('audio', 'built-in');
+  assert.equal(requests.length, 0);
+  const revision = media.captureRevision;
+  await assert.rejects(mesh.enableDevice('audio', 'denied'), /Allow microphone access/);
+  const create = media.audioContext.createMediaStreamSource;
+  media.audioContext.createMediaStreamSource = () => { throw Error('Audio setup failed'); };
+  await assert.rejects(mesh.enableDevice('audio', 'broken'), /Audio setup failed/);
+  media.audioContext.createMediaStreamSource = create;
+  assert.equal(devices[0].readyState, 'ended');
+  assert.deepEqual(stream.getAudioTracks(), [original]);
+  assert.equal(original.readyState, 'live');
+  assert.equal(media.audioSource, source);
+  assert.equal(source.target, media.captureAnalyser);
+  assert.equal(media.captureRevision, revision);
+  assert.equal(presence.length, 1, 'failed changes leave the original presence intact');
+  assert.equal(await mesh.enableDevice('audio', 'usb'), stream);
+  assert.equal(original.readyState, 'ended');
+  assert.equal(source.target, null);
+  assert.deepEqual(stream.getAudioTracks(), [devices[1]]);
+  assert.equal(devices[1].enabled, true);
+  assert.equal(media.audioSource.target.target, processor);
+  assert.ok(media.captureRevision > revision);
+  await mesh.enableDevice('audio', '');
+  assert.deepEqual(requests, ['denied', 'broken', 'usb', undefined]);
+  assert.equal(devices[1].readyState, 'ended');
+  assert.deepEqual(stream.getAudioTracks(), [devices[2]]);
+});
+
+test('camera switches commit after playback starts, leaving the previous capture available on failure', async t => {
+  const ready = Promise.withResolvers(), started = Promise.withResolvers(), tracks = [];
+  const { mesh, stream } = await deviceFixture(t, async ({ video, audio }) => {
+    assert.equal(audio, false);
+    const id = video.deviceId.exact;
+    if (id === 'missing') throw new DOMException('Gone', 'OverconstrainedError');
+    const track = new LocalTrack('video', id);
+    tracks.push(track);
+    return new LocalStream([track]);
+  }, async function () {
+    const id = this.srcObject.getVideoTracks()[0].deviceId;
+    if (id === 'broken') throw Error('Playback failed');
+    if (id === 'new') { started.resolve(); await ready.promise; }
+  });
+  const media = mesh.media, keys = [];
+  let closed = 0;
+  media.codecs.createVideoEncoder = async () => ({
+    encode(data, { key }) { keys.push(key); return { key, payload: new Uint8Array(8) }; },
+    close() { closed++; },
+  });
+  await mesh.enableDevice('video', 'old');
+  await media.captureVideo();
+  const original = media.video;
+  await assert.rejects(mesh.enableDevice('video', 'missing'), /unavailable/);
+  await assert.rejects(mesh.enableDevice('video', 'broken'), /Playback failed/);
+  assert.equal(tracks[1].readyState, 'ended');
+  const switching = mesh.enableDevice('video', 'new');
+  await started.promise;
+  assert.equal(media.video, original);
+  assert.equal(tracks[0].readyState, 'live');
+  assert.deepEqual(stream.getVideoTracks(), [tracks[0]]);
+  await media.captureVideo();
+  ready.resolve();
+  await switching;
+  assert.equal(original.srcObject, null);
+  assert.equal(tracks[0].readyState, 'ended');
+  assert.deepEqual(stream.getVideoTracks(), [tracks[2]]);
+  assert.equal(media.video.srcObject.getVideoTracks()[0], tracks[2]);
+  assert.equal(closed, 1);
+  await media.captureVideo();
+  assert.deepEqual(keys, [true, false, true]);
+});
+
+test('muting during a source change cancels it without reactivating the microphone', async t => {
+  const grant = Promise.withResolvers(), old = new LocalTrack('audio', 'old'), next = new LocalTrack('audio', 'next');
+  const { mesh, stream, presence } = await deviceFixture(t, () => grant.promise, undefined, [old]);
+  const switching = mesh.enableDevice('audio', 'next');
+  mesh.setMicrophone(false);
+  grant.resolve(new LocalStream([next]));
+  await assert.rejects(switching, { name: 'AbortError' });
+  assert.deepEqual(stream.getAudioTracks(), [old]);
+  assert.equal(next.readyState, 'ended');
+  assert.equal(old.enabled, false);
+  assert.deepEqual(presence, [{ microphone: false, camera: false }]);
 });

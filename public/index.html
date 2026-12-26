@@ -35,6 +35,9 @@
         <div class="device-options">
           <label><svg aria-hidden="true"><use href="/icons.svg#mic"/></svg>Microphone<input id="microphone" type="checkbox" role="switch" checked disabled></label>
           <label><svg aria-hidden="true"><use href="/icons.svg#camera"/></svg>Camera<input id="camera" type="checkbox" role="switch" checked disabled></label>
+          <button id="lobby-devices" class="subtle" type="button" aria-label="Choose devices" aria-haspopup="dialog" title="Choose devices" disabled>
+            <svg aria-hidden="true"><use href="/icons.svg#sliders"/></svg>
+          </button>
         </div>
       </div>
       <form id="join-form" class="join-card">
@@ -69,7 +72,12 @@
           <h1 id="room-title" tabindex="-1"></h1>
           <div id="room-status" aria-live="polite"></div>
         </div>
-        <button id="invite" class="primary"><svg aria-hidden="true"><use href="/icons.svg#link"/></svg>Invite</button>
+        <div class="room-actions">
+          <button id="call-devices" class="subtle" aria-label="Device settings" title="Device settings" aria-haspopup="dialog">
+            <svg aria-hidden="true"><use href="/icons.svg#sliders"/></svg><span>Devices</span>
+          </button>
+          <button id="invite" class="primary"><svg aria-hidden="true"><use href="/icons.svg#link"/></svg>Invite</button>
+        </div>
       </div>
       <div class="stage">
         <div id="tiles" class="tiles">
@@ -138,6 +146,27 @@
         <small id="repair-status" role="status"></small>
       </dialog>
     </section>
+    <dialog id="device-dialog" class="panel" aria-labelledby="device-heading">
+      <div class="panel-heading">
+        <h2 id="device-heading">Device settings</h2>
+        <form method="dialog"><button class="icon-button" aria-label="Close settings"><svg aria-hidden="true"><use href="/icons.svg#close"/></svg></button></form>
+      </div>
+      <p id="device-hint"></p>
+      <label for="audio-input">Microphone</label>
+      <select id="audio-input"></select>
+      <label for="video-input">Camera</label>
+      <select id="video-input"></select>
+      <div id="output-controls" hidden>
+        <div id="speaker-picker" hidden>
+          <label for="audio-output">Speakers</label>
+          <select id="audio-output"></select>
+        </div>
+        <label for="volume">Call volume <output id="volume-value" for="volume">100%</output></label>
+        <input id="volume" type="range" min="0" max="100" step="1" value="100">
+      </div>
+      <small id="device-status" role="status"></small>
+      <form method="dialog"><button class="primary">Done</button></form>
+    </dialog>
     <div id="toast" role="status" hidden></div>
   </main>
   <footer id="footer">

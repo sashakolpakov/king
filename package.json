@@ -24,6 +24,7 @@
     "test:browser": "node scripts/test.mjs browser",
     "desktop": "electron desktop/main.cjs",
     "dist": "node desktop/build.cjs",
+    "dist:local": "bash desktop/build-local-mac.sh",
     "build:audio": "node scripts/build-king-audio.mjs",
     "build:iibin": "node scripts/build-iibin.mjs && bun scripts/build-kingrt-protocol.mjs",
     "audit:audio": "node scripts/audit-king-audio.mjs",

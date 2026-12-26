@@ -12,6 +12,7 @@ p { color: #b7b6c8; margin-bottom: 12px; }
 .eyebrow { font-size: 10px; font-weight: 700; letter-spacing: 1.6px; color: #70dfcc; margin: 0; }
 .status-card { padding: 18px; background: #1c1c27; border: 1px solid #363643; border-radius: 12px; display: flex; gap: 14px; margin-bottom: 28px; }
 .status-card p { margin: 0; }
+#free-ports { margin-top: 12px; }
 .indicator { width: 10px; height: 10px; border-radius: 50%; background: #e4ba69; margin-top: 9px; flex: none; }
 .indicator.running { background: #70dfcc; box-shadow: 0 0 14px #70dfcc44; }
 .indicator.error { background: #fc8798; }

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { runInNewContext } from 'node:vm';
 import { inviteAddresses } from '../server/host.mjs';
 
@@ -32,11 +33,13 @@ test('dashboard uses fresh room names, validates input and opens the same room i
   const elements = new Map([...html.matchAll(/ id="([^"]+)"/g)].map(([, id]) => [id, new Element()]));
   const get = id => elements.get(id);
   const actions = [];
+  let retries = 0;
   let render;
   const state = { status: 'running', settings: { port: 8080, httpsPort: 8443 }, lanURLs: ['https://192.0.2.2:8443/'] };
   const kingrtHost = {
     onState(callback) { render = callback; }, state: async () => state,
     open(payload) { actions.push(payload); },
+    useFreePorts() { retries++; },
     copy(payload) { actions.push(payload); return { copied: true }; },
   };
   runInNewContext(script, {
@@ -66,4 +69,65 @@ test('dashboard uses fresh room names, validates input and opens the same room i
   assert.deepEqual(actions.map(({ kind, room }) => [kind, room]), [['lan', 'ab_1-'.repeat(16)], ['local', 'ab_1-'.repeat(16)], ['local', 'ab_1-'.repeat(16)]]);
   render({ ...state, status: 'stopped', lanURLs: [] });
   assert.equal(get('open-call').disabled, true);
+  const retry = get('free-ports');
+  render({ ...state, status: 'error', lanURLs: [] });
+  assert.equal(retry.hidden, true);
+  render({ ...state, status: 'error', portConflict: true, lanURLs: [] });
+  assert.equal(retry.hidden, false);
+  assert.equal(retries, 0);
+  retry.dispatchEvent(new Event('click'));
+  assert.equal(retries, 1);
+  render(state);
+  assert.equal(retry.hidden, true);
+});
+
+test('temporary listener recovery uses the assigned ports and preserves explicit settings and active calls', async () => {
+  const script = await readFile(new URL('../desktop/main.cjs', import.meta.url), 'utf8');
+  const require = createRequire(import.meta.url);
+  const saved = [], requests = [];
+  const app = { requestSingleInstanceLock: () => false, quit() {}, on() {}, getPath: () => '/fixture' };
+  const context = {
+    __dirname: '/fixture/desktop', process: { env: {} },
+    require(name) {
+      if (name === 'electron') return { app };
+      if (name === './runtime.cjs') return { resolvePhpRuntime: () => ({}) };
+      if (name === 'node:fs/promises') return { readFile: async () => '', writeFile: async (_, data) => saved.push(JSON.parse(data)) };
+      if (name === 'node:crypto') return { X509Certificate: class { fingerprint256 = 'test'; } };
+      return require(name);
+    },
+  };
+  runInNewContext(script, context);
+  let failure, stops = 0;
+  context.createDesktopHost = async ports => {
+    requests.push({ ...ports });
+    return {
+      lanAddresses: ['192.0.2.2'], address: protocol => ({ port: protocol === 'https' ? 50002 : 50001 }),
+      async start() { if (failure) throw failure; },
+      async stop() { stops++; },
+    };
+  };
+  const configured = { port: 8100, httpsPort: 8500 };
+  const retry = () => context.startHost(undefined, true);
+  for (const details of [{ code: 'EADDRINUSE', syscall: 'bind', port: 3478 }, { code: 'EACCES', syscall: 'listen' }]) {
+    failure = Object.assign(new Error('startup failed'), details);
+    const failed = await context.startHost(configured);
+    assert.equal(failed.portConflict, false);
+    await assert.rejects(retry(), /only after a port conflict/);
+  }
+  failure = Object.assign(new Error('port in use'), { code: 'EADDRINUSE', syscall: 'listen', port: 8500 });
+  const conflict = await context.startHost(configured);
+  assert.equal(conflict.portConflict, true);
+  assert.match(conflict.message, /8500/);
+  assert.deepEqual(requests.at(-1), configured);
+  const writesBeforeRetry = saved.length;
+  failure = null;
+  const running = await retry();
+  assert.deepEqual(requests.at(-1), { port: 0, httpsPort: 0 });
+  assert.equal(running.localURL, 'http://localhost:50001/');
+  assert.equal(running.lanURLs[0], 'https://192.0.2.2:50002/');
+  assert.equal(saved.length, writesBeforeRetry);
+  assert.deepEqual({ ...running.settings }, configured);
+  const stopsBeforeRetry = stops;
+  await assert.rejects(retry(), /only after a port conflict/);
+  assert.equal(stops, stopsBeforeRetry);
 });

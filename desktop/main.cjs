@@ -70,37 +70,48 @@ async function stopHost() {
   if (previous) await previous.stop();
 }
 
-async function startHost(nextSettings) {
+async function createDesktopHost(ports, runtime) {
+  const { createHost } = await import(pathToFileURL(path.join(__dirname, '..', 'server', 'host.mjs')).href);
+  return createHost({ ...ports, host: '0.0.0.0', dataDir: path.join(app.getPath('userData'), 'tls'),
+    stun: process.env.KINGRT_LOCAL_STUN !== '0', stunPort: Number(process.env.KINGRT_STUN_PORT ?? 0),
+    ...runtime, ...(app.isPackaged ? { requireKingExtension: true, socketRuntime: 'king' } : {}),
+  });
+}
+
+async function startHost(nextSettings, temporary = false) {
   // Reject invalid input before interrupting an active call server.
-  const next = validSettings(nextSettings || settings);
+  if (temporary && (host || state.status !== 'error' || !state.portConflict)) {
+    throw new Error('Temporary ports are available only after a port conflict.');
+  }
+  // Let the OS allocate both ports at bind time, without a check-then-bind race.
+  const next = temporary ? { port: 0, httpsPort: 0 } : validSettings(nextSettings || settings);
   try {
     const runtime = require('./runtime.cjs').resolvePhpRuntime({ packaged: app.isPackaged, resourcesPath: process.resourcesPath });
-    publish({ status: 'starting', message: 'Starting your local call server…', localURL: '', lanURLs: [] });
-    await stopHost();
-    settings = next;
-    await fs.writeFile(path.join(app.getPath('userData'), 'settings.json'), JSON.stringify(settings, null, 2));
-    const { createHost } = await import(pathToFileURL(path.join(__dirname, '..', 'server', 'host.mjs')).href);
-    host = await createHost({ ...settings, host: '0.0.0.0', dataDir: path.join(app.getPath('userData'), 'tls'),
-      stun: process.env.KINGRT_LOCAL_STUN !== '0', stunPort: Number(process.env.KINGRT_STUN_PORT ?? 0),
-      ...runtime, ...(app.isPackaged ? { requireKingExtension: true, socketRuntime: 'king' } : {}),
-    });
+    publish({ status: 'starting', message: 'Starting your local call server…', localURL: '', lanURLs: [], portConflict: false });
+    if (!temporary) {
+      await stopHost();
+      settings = next;
+      await fs.writeFile(path.join(app.getPath('userData'), 'settings.json'), JSON.stringify(settings, null, 2));
+    }
+    host = await createDesktopHost(next, runtime);
     await host.start();
     if (process.env.KINGRT_DESKTOP_SMOKE === '1') console.log(`KINGRT_DESKTOP_PHP_CHILD ${JSON.stringify({ pid: host.php?.pid, ...host.php?.address() })}`);
-    const httpAddress = host.address();
-    const httpsAddress = host.address('https');
-    const httpPort = httpAddress?.port || settings.port;
-    const httpsPort = httpsAddress?.port || settings.httpsPort;
+    const httpPort = host.address().port;
+    const httpsPort = host.address('https').port;
     const publicCertificate = await fs.readFile(path.join(app.getPath('userData'), 'tls', 'ca.pem'));
     return publish({
       status: 'running',
-      message: 'Your server is ready. Keep this window open while people are in the call.',
+      message: temporary
+        ? `Using temporary ports ${httpPort} (HTTP) and ${httpsPort} (HTTPS). Share the new invites. Your saved ports will return on restart.`
+        : 'Your server is ready. Keep this window open while people are in the call.',
       localURL: `http://localhost:${httpPort}/`,
       lanURLs: host.lanAddresses.map(address => `https://${address}:${httpsPort}/`),
       certificateFingerprint: new X509Certificate(publicCertificate).fingerprint256,
     });
   } catch (error) {
     await stopHost().catch(() => {});
-    return publish({ status: 'error', message: errorMessage(error), localURL: '', lanURLs: [] });
+    return publish({ status: 'error', message: errorMessage(error), localURL: '', lanURLs: [],
+      portConflict: error.code === 'EADDRINUSE' && error.syscall === 'listen' });
   }
 }
 
@@ -158,6 +169,7 @@ async function launch() {
   window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   registerIPC('kingrt:get-state', () => state);
   registerIPC('kingrt:start', payload => enqueue(() => startHost(payload)));
+  registerIPC('kingrt:free-ports', () => enqueue(() => startHost(undefined, true)));
   registerIPC('kingrt:stop', () => enqueue(async () => {
     publish({ status: 'stopping', message: 'Disconnecting the call server…' });
     try {
@@ -209,7 +221,7 @@ async function launch() {
       });
       request.on('error', reject);
     });
-    for (const asset of ['/', '/icon.svg', '/icons.svg', '/twilight.svg', '/style.css', '/src/app.js', '/src/rooms.js', '/src/mesh.js', '/src/media.js', '/src/packet.js', '/src/media-kinds.js', '/src/codecs/opus.js', '/src/codecs/king-audio-codec.js', '/src/codecs/king-video.js', '/src/codecs/wlvc-worker.js', '/src/security/gossip.js', '/src/security/session.js', '/src/security/core.js', '/src/kingrt/iibin-wasm.js', '/src/kingrt/gossip.js', '/codecs/iibin/iibin.wasm', '/codecs/wlvc.js', '/src/audio-worklet.js', '/shared/topology.mjs']) {
+    for (const asset of ['/', '/icon.svg', '/icons.svg', '/pin.svg', '/twilight.svg', '/style.css', '/src/app.js', '/src/device-picker.js', '/src/rooms.js', '/src/mesh.js', '/src/media.js', '/src/packet.js', '/src/media-kinds.js', '/src/codecs/opus.js', '/src/codecs/king-audio-codec.js', '/src/codecs/king-video.js', '/src/codecs/wlvc-worker.js', '/src/security/gossip.js', '/src/security/session.js', '/src/security/core.js', '/src/kingrt/iibin-wasm.js', '/src/kingrt/gossip.js', '/codecs/iibin/iibin.wasm', '/codecs/wlvc.js', '/src/audio-worklet.js', '/shared/topology.mjs']) {
       const assetResponse = await fetch(new URL(asset, state.localURL));
       if (!assetResponse.ok || !(await assetResponse.text()).length) throw new Error(`Missing packaged browser asset: ${asset}`);
     }
@@ -269,6 +281,12 @@ async function auditLifecycle() {
     try {
       const failed = await invoke(`window.kingrtHost.start(${JSON.stringify(settings)})`);
       if (failed.status !== 'error' || !failed.message.includes('already in use')) throw new Error(`Occupied ${name} did not produce an actionable error (${failed.status}: ${failed.message}).`);
+      const temporary = await invoke('window.kingrtHost.useFreePorts()');
+      if (temporary.status !== 'running' || temporary.certificateFingerprint !== originalFingerprint ||
+          new URL(temporary.localURL).port !== String(host.address().port) ||
+          temporary.lanURLs.some(link => new URL(link).port !== String(host.address('https').port)) ||
+          !(await fetch(`${temporary.localURL}health`)).ok) throw new Error(`Could not recover from occupied ${name} with free ports.`);
+      await invoke('window.kingrtHost.stop()');
     } finally {
       await new Promise(resolve => blocker.close(resolve));
     }

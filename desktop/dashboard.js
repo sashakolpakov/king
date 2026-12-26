@@ -32,6 +32,7 @@ function render(state) {
   const labels = { starting: 'Starting…', running: 'Your server is running', stopping: 'Stopping…', stopped: 'Server stopped', error: 'Server needs attention' };
   element('status-label').textContent = labels[state.status] || state.status;
   element('status-message').textContent = state.message;
+  element('free-ports').hidden = state.status !== 'error' || !state.portConflict;
   element('status-indicator').className = `indicator ${state.status}`;
   element('certificate-fingerprint').textContent = state.certificateFingerprint || 'Available when the server is ready.';
   const busy = state.status === 'starting' || state.status === 'stopping';
@@ -100,6 +101,7 @@ element('room-form').addEventListener('submit', event => {
 });
 element('certificate').addEventListener('click', () => action(() => api.certificate(), result => result.canceled ? '' : 'Public certificate saved. Share this file with your guests.'));
 element('start').addEventListener('click', () => action(() => api.start({ port: Number(element('http-port').value), httpsPort: Number(element('https-port').value) })));
+element('free-ports').addEventListener('click', () => action(() => api.useFreePorts()));
 element('stop').addEventListener('click', () => action(() => api.stop()));
 element('quit').addEventListener('click', () => api.quit());
 newRoom();

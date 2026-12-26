@@ -11,7 +11,14 @@
 <body>
   <main>
     <header><img src="assets/icon.png" alt="" width="56" height="56"><div><p class="eyebrow">LOCAL CALLS</p><h1>KingRT Host</h1></div></header>
-    <section class="status-card" aria-live="polite"><span id="status-indicator" class="indicator"></span><div><h2 id="status-label">Starting…</h2><p id="status-message">Starting your local call server…</p></div></section>
+    <section class="status-card" aria-live="polite">
+      <span id="status-indicator" class="indicator"></span>
+      <div>
+        <h2 id="status-label">Starting…</h2>
+        <p id="status-message">Starting your local call server…</p>
+        <button id="free-ports" class="primary" type="button" hidden>Use free ports for this session</button>
+      </div>
+    </section>
     <section>
       <h2>Start a room</h2>
       <p>Open the room in your browser to check your devices and join. Guests only need a browser.</p>

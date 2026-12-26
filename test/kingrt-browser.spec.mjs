@@ -536,6 +536,18 @@ test(scenario, { timeout: scaleOnset ? 120000 : profileOnly ? maximum === 6 ? 60
 
   async function controls() {
     const origin = await pages[1].evaluate(() => window.__kingrt.mesh.id), receiver = pages[0];
+    const pin = receiver.locator(`.tile[data-peer="${origin}"] .peer-pin`);
+    await pin.click();
+    assert.equal(await pin.getAttribute('aria-pressed'), 'true');
+    await receiver.keyboard.press('Escape');
+    assert.equal(await pin.getAttribute('aria-pressed'), 'false');
+    await receiver.locator('#call-devices').click();
+    const volume = receiver.locator('#volume');
+    await volume.press('Home');
+    await receiver.waitForFunction(() => window.__kingrt.mesh.media.output.gain.value < .01);
+    await volume.press('End');
+    await receiver.waitForFunction(() => window.__kingrt.mesh.media.output.gain.value > .99);
+    await receiver.keyboard.press('Escape');
     await receiver.evaluate(id => {
       const media = window.__kingrt.mesh.media, peer = media.audioPeers.get(id), analyser = media.audioContext.createAnalyser();
       analyser.fftSize = 1024; const sink = media.audioContext.createGain(); sink.gain.value = 0;

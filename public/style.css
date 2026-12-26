@@ -249,3 +249,48 @@ dt { color: var(--soft); font-size: 13px }
   #chat { padding: 6px 12px }
   #chat > small:first-of-type { display: none }
 }
+
+#lobby-devices, #call-devices { padding: 0 13px; min-width: 44px }
+.room-heading .room-actions { display: flex; gap: 10px; flex: none }
+#device-dialog > form button { width: 100%; margin-top: 22px }
+#device-dialog select { text-overflow: ellipsis; background: var(--page) }
+#device-dialog select:disabled { opacity: .7 }
+#volume-value { float: right; color: var(--lilac); font-variant-numeric: tabular-nums }
+#device-dialog #volume { accent-color: var(--lilac); height: 32px; padding: 0; margin: 0; cursor: pointer }
+@media (max-width: 760px) {
+  #call-devices span { display: none }
+  #call-devices, #lobby-devices { padding: 0 10px }
+  .room-heading .room-actions { gap: 6px }
+  .device-panel #lobby-devices svg { display: block }
+  .room-actions #invite { padding: 0 12px }
+}
+@media (max-width: 420px), (min-width: 761px) and (max-width: 850px) {
+  .device-panel label svg { display: none }
+}
+
+.peer-pin {
+  position: absolute; z-index: 2; left: 10px; top: 10px; width: 36px; min-height: 34px; padding: 0;
+  background: #11101cce url('/pin.svg') center/19px no-repeat; border: 1px solid #ffffff33; border-radius: 8px;
+}
+.peer-pin:hover, .peer-mute:hover { background-color: #322c4d }
+.peer-pin[aria-pressed=true] { border-color: #e5dcff; background-color: #7052bc }
+#tiles.focused {
+  grid-template-columns: repeat(4,minmax(0,1fr));
+  grid-template-rows: max(170px,68%); grid-auto-rows: minmax(120px,1fr);
+}
+#tiles.focused[data-guests="2"] { grid-template-columns: repeat(2,minmax(0,1fr)) }
+#tiles.focused[data-guests="3"] { grid-template-columns: repeat(3,minmax(0,1fr)) }
+#tiles .pinned { grid-area: 1 / 1 / 2 / -1 }
+.tile.audio-active::after {
+  content: ""; position: absolute; z-index: 2; inset: 0; pointer-events: none;
+  border: 2px solid #79e7c6; border-radius: inherit;
+}
+.audio-active .tile-label span:first-child::before {
+  content: ""; display: inline-block; width: 7px; height: 7px; background: #79e7c6;
+  margin-right: 6px; border-radius: 50%;
+}
+@media (max-width: 760px) {
+  .peer-pin { top: 6px; left: 6px }
+  #tiles.focused[data-guests] { grid-template-columns: repeat(2,minmax(0,1fr)) }
+}
+#tiles.focused[data-guests="1"] { grid-template-columns: minmax(0,1fr) }

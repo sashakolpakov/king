@@ -720,10 +720,10 @@ export class MeshClient extends EventTarget {
     this.publish({ kind: KIND.PRESENCE, payload: encoder.encode(JSON.stringify({ microphone: this.media.microphone, camera: this.media.camera })) });
   }
 
-  async enableDevice(kind) {
+  async enableDevice(kind, deviceId) {
     const media = this.media, session = this.session;
     if (!media || !this.wantConnected) throw new DOMException('No active call', 'AbortError');
-    const stream = await media.enableDevice(kind);
+    const stream = await media.enableDevice(kind, deviceId);
     if (media !== this.media || session !== this.session || !this.wantConnected) {
       throw new DOMException('Device request canceled', 'AbortError');
     }

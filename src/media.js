@@ -10,10 +10,11 @@ const AUDIO_SAMPLES = OPUS_FRAME_SAMPLES;
 const later = (a, b) => a !== b && ((a - b) >>> 0) < 0x80000000;
 export const VIDEO_PROFILE = Object.freeze({ ...KING_VIDEO_PROFILE, fps: FPS });
 
-export function captureConstraints(microphone, camera) {
+export function captureConstraints(microphone, camera, { audio, video } = {}) {
+  const select = deviceId => deviceId ? { deviceId: { exact: deviceId } } : {};
   return {
-    audio: microphone ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true } : false,
-    video: camera ? { width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 15 } } : false,
+    audio: microphone ? { ...select(audio), echoCancellation: true, noiseSuppression: true, autoGainControl: true } : false,
+    video: camera ? { ...select(video), width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 15 } } : false,
   };
 }
 
@@ -28,7 +29,7 @@ export class MediaRuntime {
     this.onDiagnostic = onDiagnostic || (() => {});
     this.onDeviceEnded = onDeviceEnded || (() => {});
     this.trackListeners = new Map();
-    this.pendingDevices = new Set();
+    this.pendingDevices = new Map();
     this.codecs = { createVideoEncoder: createKingVideoEncoder, createVideoDecoder: createKingVideoDecoder,
       createAudioEncoder: createOpusAudioEncoder, createAudioDecoder: options => new OpusAudioDecoder(options), ...codecs };
     this.active = false;
@@ -100,7 +101,8 @@ export class MediaRuntime {
     const audio = this.startAudio(startRevision);
     const video = (async () => {
       if (!stream.getVideoTracks().length) return;
-      await this.attachCamera(stream.getVideoTracks());
+      Object.assign(this, this.createCameraSource(stream.getVideoTracks()));
+      await this.video.play();
       if (!current()) return;
       const revision = this.videoEncodingRevision;
       const encoder = await this.codecs.createVideoEncoder(KING_VIDEO_PROFILE);
@@ -141,7 +143,7 @@ export class MediaRuntime {
     });
     if (!current()) { encoder.close(); return; }
     this.audioEncoder = encoder;
-    if (stream.getAudioTracks().length) this.attachMicrophone(stream.getAudioTracks());
+    if (stream.getAudioTracks().length) Object.assign(this, this.createMicrophoneSource(stream.getAudioTracks()));
     this.captureStartedAt = Date.now();
     try {
       await context.audioWorklet.addModule(new URL('./audio-worklet.js', import.meta.url));
@@ -165,24 +167,23 @@ export class MediaRuntime {
     this.captureNode.connect(this.audioContext.destination);
   }
 
-  attachCamera(tracks) {
-    this.canvas = document.createElement('canvas');
-    this.canvas.width = WIDTH; this.canvas.height = HEIGHT;
-    this.context = this.canvas.getContext('2d', { alpha: false });
-    this.video = document.createElement('video');
-    this.video.muted = true; this.video.playsInline = true;
-    this.video.srcObject = new MediaStream(tracks);
-    return this.video.play();
+  createCameraSource(tracks) {
+    const canvas = document.createElement('canvas');
+    canvas.width = WIDTH; canvas.height = HEIGHT;
+    const context = canvas.getContext('2d', { alpha: false });
+    const video = document.createElement('video');
+    video.muted = true; video.playsInline = true;
+    video.srcObject = new MediaStream(tracks);
+    return { canvas, context, video };
   }
 
-  attachMicrophone(tracks) {
-    this.audioSource = this.audioContext.createMediaStreamSource(new MediaStream(tracks));
-    this.captureAnalyser = this.audioContext.createAnalyser();
-    this.captureAnalyser.fftSize = 512;
-    this.captureSamples = new Float32Array(this.captureAnalyser.fftSize);
-    this.audioSource.connect(this.captureAnalyser);
-    // During startup the capture processor is created after the source.
-    if (this.captureNode) this.captureAnalyser.connect(this.captureNode);
+  createMicrophoneSource(tracks) {
+    const audioSource = this.audioContext.createMediaStreamSource(new MediaStream(tracks));
+    const captureAnalyser = this.audioContext.createAnalyser();
+    captureAnalyser.fftSize = 512;
+    const captureSamples = new Float32Array(captureAnalyser.fftSize);
+    audioSource.connect(captureAnalyser);
+    return { audioSource, captureAnalyser, captureSamples };
   }
 
   watchTrack(track, owned = false) {
@@ -199,14 +200,14 @@ export class MediaRuntime {
     for (const type of ['ended', 'mute', 'unmute']) track.addEventListener(type, listener);
   }
 
-  releaseTrack(track) {
+  releaseTrack(track, replaced = false) {
     const entry = this.trackListeners.get(track);
     if (!entry) return;
     this.trackListeners.delete(track);
     for (const type of ['ended', 'mute', 'unmute']) track.removeEventListener(type, entry.listener);
     // The lobby owns initial tracks and may reuse them after a failed join.
-    if (entry.owned) track.stop();
-    if (entry.owned || track.readyState === 'ended') this.stream.removeTrack(track);
+    if (entry.owned || replaced) track.stop();
+    if (entry.owned || replaced || track.readyState === 'ended') this.stream.removeTrack(track);
     if (track.kind === 'audio') {
       this.audioSource?.disconnect(); this.audioSource = null;
       this.captureAnalyser?.disconnect(); this.captureAnalyser = null;
@@ -215,53 +216,79 @@ export class MediaRuntime {
     }
   }
 
-  async enableDevice(kind) {
+  cancelDevice(kind) {
+    const pending = this.pendingDevices.get(kind);
+    if (!pending) return;
+    this.pendingDevices.delete(kind);
+    pending.track?.stop();
+    pending.source?.audioSource?.disconnect();
+    pending.source?.captureAnalyser?.disconnect();
+    const video = pending.source?.video;
+    if (video) { video.pause(); video.srcObject = null; }
+  }
+
+  async enableDevice(kind, deviceId) {
     if (kind !== 'audio' && kind !== 'video') throw new TypeError('Unknown capture device');
     const audio = kind === 'audio', name = audio ? 'microphone' : 'camera';
-    const stream = this.stream, session = this.startRevision;
-    const revision = () => audio ? this.captureRevision : this.videoEncodingRevision;
-    const request = revision();
-    const check = () => {
-      if (!this.active || this.starting || session !== this.startRevision || request !== revision()) {
-        throw new DOMException('Device request canceled', 'AbortError');
-      }
-    };
-    check();
+    const stream = this.stream;
+    const canceled = () => new DOMException('Device request canceled', 'AbortError');
+    if (!this.active || this.starting) throw canceled();
     if (this.pendingDevices.has(kind)) throw Error(`Waiting for ${name} access.`);
     if (audio && this.audioContext?.state === 'suspended') this.resumeAudio();
     const enable = () => audio ? this.setMicrophone(true) : this.setCamera(true);
     const existing = stream.getTracks().find(track => track.kind === kind);
-    if (existing?.readyState === 'live') {
+    // Omitted ID reuses the current input. An explicit empty ID asks the
+    // browser to choose its default again.
+    const reuse = deviceId === undefined || (deviceId && existing?.getSettings?.().deviceId === deviceId);
+    if (existing?.readyState === 'live' && reuse) {
       enable();
       return stream;
     }
-    if (existing) this.releaseTrack(existing);
     if (!navigator.mediaDevices?.getUserMedia) throw Error(`Open the secure HTTPS address to use your ${name}.`);
-    this.pendingDevices.add(kind);
-    let track;
+    const pending = {};
+    const current = () => this.pendingDevices.get(kind) === pending;
+    this.pendingDevices.set(kind, pending);
     try {
-      const acquired = await navigator.mediaDevices.getUserMedia(captureConstraints(audio, !audio));
-      track = acquired.getTracks().find(value => value.kind === kind);
-      for (const other of acquired.getTracks()) if (other !== track) other.stop();
-      check();
+      const acquired = await navigator.mediaDevices.getUserMedia(captureConstraints(audio, !audio, { [kind]: deviceId }));
+      const tracks = acquired.getTracks();
+      const track = tracks.find(value => value.kind === kind);
+      for (const other of tracks) {
+        if ((!current() || other !== track) && !this.trackListeners.has(other)) other.stop();
+      }
+      if (!current()) throw canceled();
       if (!track || track.readyState === 'ended') throw Error(`No active ${name} found.`);
-      this.watchTrack(track, true);
-      if (audio) this.attachMicrophone([track]);
-      else await this.attachCamera([track]);
-      check();
+      if (track === existing) { enable(); return stream; }
+      // Keep the old input transmitting until its replacement is ready.
+      // In particular video.play() can reject or stay pending across leave.
+      pending.track = track;
+      if (audio) {
+        track.enabled = false;
+        pending.source = this.createMicrophoneSource([track]);
+        pending.source.captureAnalyser.connect(this.captureNode);
+      } else {
+        pending.source = this.createCameraSource([track]);
+        const ended = () => { if (current()) this.cancelDevice(kind); };
+        track.addEventListener('ended', ended);
+        try { await pending.source.video.play(); }
+        finally { track.removeEventListener('ended', ended); }
+        if (!current()) throw canceled();
+      }
       stream.addTrack(track);
+      if (existing) this.releaseTrack(existing, true);
+      Object.assign(this, pending.source);
+      this.watchTrack(track, true);
+      this.pendingDevices.delete(kind);
       enable();
       return stream;
     } catch (error) {
-      if (this.trackListeners.has(track)) this.releaseTrack(track);
-      else if (track && track.readyState !== 'ended') track.stop();
-      check();
+      if (!current()) throw canceled();
       if (error.name === 'NotAllowedError') throw Error(`Allow ${name} access in your browser, then try again.`);
+      if (error.name === 'OverconstrainedError') throw Error(`The selected ${name} is unavailable. Choose another device.`);
       if (error.name === 'NotFoundError') throw Error(`No ${name} found. Connect one and try again.`);
       if (error.name === 'NotReadableError') throw Error(`Could not start the ${name}. Check if another app is using it.`);
       throw error;
     } finally {
-      this.pendingDevices.delete(kind);
+      if (current()) this.cancelDevice(kind);
     }
   }
 
@@ -336,6 +363,7 @@ export class MediaRuntime {
   }
 
   setMicrophone(enabled) {
+    if (!enabled) this.cancelDevice('audio');
     this.microphone = Boolean(enabled);
     this.captureRevision++;
     for (const track of this.stream?.getAudioTracks() || []) track.enabled = this.microphone;
@@ -344,6 +372,7 @@ export class MediaRuntime {
   }
 
   setCamera(enabled) {
+    if (!enabled) this.cancelDevice('video');
     this.camera = Boolean(enabled);
     this.videoEncodingRevision++;
     this.encoder?.close();
@@ -724,6 +753,7 @@ export class MediaRuntime {
 
   async stop() {
     this.active = false;
+    for (const kind of this.pendingDevices.keys()) this.cancelDevice(kind);
     this.startRevision++;
     this.starting = false;
     this.audioEncoder?.close(); this.audioEncoder = null;

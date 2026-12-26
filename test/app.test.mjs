@@ -60,7 +60,12 @@ test('preview cancellation, listener join, chat, invites and teardown share the 
     value = '';
     textContent = '';
     dataset = {};
-    classList = { remove() {}, add() {}, toggle() {} };
+    classes = new Set();
+    classList = {
+      add: key => this.classes.add(key),
+      remove: key => this.classes.delete(key),
+      toggle: (key, active) => active ? this.classes.add(key) : this.classes.delete(key),
+    };
     setAttribute(key, value) { this[key] = value; }
     select() {}
     focus() {}
@@ -91,7 +96,8 @@ test('preview cancellation, listener join, chat, invites and teardown share the 
   }
   const capture = t.mock.fn(() => grant.promise);
   const globals = {
-    window, document: Object.assign(new EventTarget(), { getElementById: $, createElement: () => new Element() }),
+    window, document: Object.assign(new EventTarget(), { getElementById: $, createElement: () => new Element(),
+      querySelector: selector => selector === 'dialog[open]' && [...elements.values()].find(element => element.open) }),
     location: new URL('https://example.org/?room=MyRoom'), navigator: { mediaDevices: { getUserMedia: capture } },
     MediaStream: Stream, Option: class { constructor(label, value) { this.value = value; } },
     cancelAnimationFrame() {}, localStorage: { getItem() {}, setItem() {} },
@@ -130,8 +136,37 @@ test('preview cancellation, listener join, chat, invites and teardown share the 
   await $('invite').onclick();
   assert.equal($('invite-url').value, 'https://example.org/?room=myroom');
   $('invite-dialog').close();
-  mesh.peers.set('2', { id: '2', name: 'Peer' });
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() });
+  mesh.peers.set('2', { id: '2', name: 'Peer', microphone: true });
   mesh.emitPeers();
+  const tile = $('tiles').children[0], pin = tile.children.find(child => child.className === 'peer-pin');
+  const mute = tile.children.find(child => child.className === 'peer-mute');
+  const audio = { level: .2, lastReceivedAt: Date.now() };
+  mesh.media.audioPeers.set('2', audio);
+  t.mock.timers.tick(125);
+  assert.ok(tile.classes.has('audio-active'), 'fresh decoded audio highlights the speaker');
+  mute.dispatchEvent(new Event('click'));
+  t.mock.timers.tick(125);
+  assert.ok(!tile.classes.has('audio-active'), 'muted playback clears the highlight');
+  mute.dispatchEvent(new Event('click'));
+  audio.lastReceivedAt = Date.now();
+  t.mock.timers.tick(125);
+  assert.ok(tile.classes.has('audio-active'));
+  t.mock.timers.tick(1000);
+  assert.ok(!tile.classes.has('audio-active'), 'stale audio cannot leave a participant highlighted');
+  mesh.media.audioPeers.clear();
+  pin.onclick();
+  assert.ok(tile.classes.has('pinned'));
+  assert.ok($('tiles').classes.has('focused'));
+  assert.equal(pin['aria-pressed'], 'true');
+  const escape = () => window.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }));
+  $('invite-dialog').showModal();
+  escape();
+  assert.equal(pin['aria-pressed'], 'true', 'Escape belongs to the open dialog');
+  $('invite-dialog').close();
+  escape();
+  assert.equal(pin['aria-pressed'], 'false');
+  pin.onclick();
   mesh.emit('chat', { peerId: '2', text: '<b>hello</b>' });
   assert.equal($('unread').textContent, '1');
   assert.equal($('messages').children[0].children[1], '<b>hello</b>');
@@ -141,6 +176,12 @@ test('preview cancellation, listener join, chat, invites and teardown share the 
   assert.equal($('message').value, 'draft');
   $('details').onclick();
   assert.equal($('peer-list').children.length, 1);
+  mesh.peers.clear();
+  mesh.emitPeers();
+  assert.ok(!$('tiles').classes.has('focused'), 'losing the pinned guest restores the grid');
+  // Restore real timers before leaving so the media and mesh intervals
+  // started before the mock clock can be cleared.
+  t.mock.timers.reset();
   await $('leave').onclick();
   assert.equal(app.joined, false);
   assert.equal($('messages').children.length, 0);

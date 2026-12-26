@@ -20,7 +20,9 @@ has no Apple notarization. The older files in `dist/` are obsolete.
    **Copy local link** to open the room in Chrome.
 2. Enter your display name. **Check devices** starts a private preview you can
    stop. **Join as listener** skips camera and microphone access. You can turn
-   either on later from the call controls.
+   either on later from the call controls. Use the sliders button beside the
+   device switches to choose a microphone or camera. Some browsers hide
+   device names until you grant permission.
 3. Choose **Invite** in the call. For other devices, select the host's Wi-Fi
    or Ethernet address and copy the HTTPS link. Follow [guest setup](docs/network.md)
    before the first call. A localhost link works only on the host computer.
@@ -28,7 +30,12 @@ has no Apple notarization. The older files in `dist/` are obsolete.
    shares the peer transport with media and has no delivery receipts.
    **Mesh** shows direct links, the current hop limit, forwarding counts and
    a repair control. Muting a participant affects only your playback.
-5. **Leave** stops your local capture. Closing the host stops the server for
+5. Use **Devices** to switch live inputs or adjust your playback volume.
+   A muted input stays muted when you change its source. Speaker selection
+   appears in browsers that support it. The green outline shows recent audio
+   activity. Use the pin on a guest tile to enlarge it and Escape to return
+   to the grid.
+6. **Leave** stops your local capture. Closing the host stops the server for
    everyone.
 
 ## Run from source
@@ -83,6 +90,15 @@ references and obsolete DSP adapter have been removed; see the
 [WLVC wavelet audit](docs/wlvc-wavelet-audit.md).
 
 ## Check the code
+
+With dependencies and the native runtime prepared, `npm run dist:local`
+builds and checks a local Mac test package in `release/`. The following
+socket-free check uses the sealed PHP controller and encrypted chat over
+in-memory peer links, including a ten-person room repaired to a nine-hop path.
+
+```sh
+KINGRT_TEST_PHP_CHAT=1 node --test test/encrypted-chat.test.mjs
+```
 
 ```sh
 npm run test:unit      # No local listeners or browser; includes native codec audits
