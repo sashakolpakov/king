@@ -1,14 +1,15 @@
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { peerIceServers } from '../../shared/ice.js';
 
 /** Launch the real PHP process; Node owns no room or signaling state here. */
 export function createPhpHead({ phpBinary = process.env.KINGRT_PHP_BINARY || 'php', phpArgs = [], scriptPath = fileURLToPath(new URL('./head.php', import.meta.url)), host = '127.0.0.1', port = 0, audit, startupTimeoutMs = 8000, ...options } = {}) {
   if (host !== '127.0.0.1') throw new TypeError('The PHP control listener must bind to loopback behind the public TLS host');
   if (!Array.isArray(phpArgs) || phpArgs.length > 32 || phpArgs.some(value => typeof value !== 'string' || value.length > 2048 || value.includes('\0'))) throw new TypeError('phpArgs must contain at most 32 bounded command arguments');
-  for (const [key, value, minimum, maximum] of [['port', port, 0, 65535], ['maxPeers', options.maxPeers ?? 10, 1, 10], ['maxRooms', options.maxRooms ?? 100, 1, 1000], ['maxConnections', options.maxConnections ?? 256, 1, 1200], ['heartbeatMs', options.heartbeatMs ?? 15000, 20, 2_147_483_647], ['repairCooldownMs', options.repairCooldownMs ?? 5000, 20, 2_147_483_647], ['sessionTtlSeconds', options.sessionTtlSeconds ?? 21600, 1, 86400], ['startupTimeoutMs', startupTimeoutMs, 100, 60000]]) {
+  for (const [key, value, minimum, maximum] of [['port', port, 0, 65535], ['maxPeers', options.maxPeers ?? 10, 1, 10], ['maxRooms', options.maxRooms ?? 100, 1, 1000], ['maxConnections', options.maxConnections ?? 256, 1, 1200], ['heartbeatMs', options.heartbeatMs ?? 15000, 20, 2_147_483_647], ['repairCooldownMs', options.repairCooldownMs ?? 60000, 20, 2_147_483_647], ['sessionTtlSeconds', options.sessionTtlSeconds ?? 21600, 1, 86400], ['startupTimeoutMs', startupTimeoutMs, 100, 60000]]) {
     if (!Number.isSafeInteger(value) || value < minimum || value > maximum) throw new TypeError(`${key} must be an integer between ${minimum} and ${maximum}`);
   }
-  if (options.iceServers !== undefined && !Array.isArray(options.iceServers)) throw new TypeError('iceServers must be an array');
+  peerIceServers(options.iceServers);
   let child;
   let bound;
   let starting;
@@ -20,12 +21,13 @@ export function createPhpHead({ phpBinary = process.env.KINGRT_PHP_BINARY || 'ph
 
   async function launch() {
     if (child && bound) return { ...bound };
+    const iceServers = peerIceServers(options.iceServers);
     lastError = undefined;
     const nativeArgs = options.socketRuntime === 'king' || options.requireKingExtension
       ? ['-d', 'king.tcp_connect_timeout_ms=20', '-d', 'king.websocket_default_max_payload_size=65536', '-d', 'king.websocket_default_max_queued_messages=64', '-d', 'king.websocket_default_max_queued_bytes=262144'] : [];
     const process = spawn(phpBinary, [...phpArgs, ...nativeArgs, scriptPath], {
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...globalThis.process.env, KINGRT_PHP_OPTIONS: JSON.stringify({ ...options, host, port, audit: Boolean(audit) }) },
+      env: { ...globalThis.process.env, KINGRT_PHP_OPTIONS: JSON.stringify({ ...options, iceServers, host, port, audit: Boolean(audit) }) },
       windowsHide: true,
     });
     child = process;

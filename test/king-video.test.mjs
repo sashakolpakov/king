@@ -44,6 +44,35 @@ test('actual original WASM preserves moving frames and actual key/delta metadata
   assert.equal(encoder.backend, 'king-wlvc-wasm');
 });
 
+test('temporal prediction keeps brightness and chroma error bounded between anchors', async t => {
+  for (const keyFrameInterval of [8, 120]) {
+    for (const color of [false, true]) {
+      const options = { width: 32, height: 32, keyFrameInterval };
+      const encoder = await createKingVideoEncoder(options), decoder = await createKingVideoDecoder(options);
+      t.after(() => { encoder.close(); decoder.close(); });
+      const errors = [];
+      for (let frame = 0; frame < 80; frame++) {
+        const input = new Uint8ClampedArray(32 * 32 * 4);
+        for (let pixel = 0; pixel < 32 * 32; pixel++) {
+          const block = ((pixel % 32) >> 3) + ((pixel / 32) >> 3);
+          input[pixel * 4] = 70 + block + frame;
+          input[pixel * 4 + 1] = color ? 100 + block + Math.floor(frame / 2) : input[pixel * 4];
+          input[pixel * 4 + 2] = color ? 150 + block - Math.floor(frame / 3) : input[pixel * 4];
+          input[pixel * 4 + 3] = 255;
+        }
+        const encoded = await encoder.encode(input, { timestamp: frame * 83333 });
+        assert.equal(encoded.key, frame % keyFrameInterval === 0);
+        const output = await decoder.decode(encoded.payload);
+        let squared = 0;
+        for (let index = 0; index < input.length; index++) if (index % 4 !== 3) squared += (input[index] - output.rgba[index]) ** 2;
+        errors.push(squared / (32 * 32 * 3));
+      }
+      assert.ok(Math.max(...errors) < (color ? 3 : 1.1),
+        `prediction must not accumulate quantization error (color=${color}, interval=${keyFrameInterval}): ${errors}`);
+    }
+  }
+});
+
 test('copied native outputs survive subsequent encoding and decoding', async t => {
   const options = { width: 32, height: 32 };
   const encoder = await createKingVideoEncoder(options), decoder = await createKingVideoDecoder(options);

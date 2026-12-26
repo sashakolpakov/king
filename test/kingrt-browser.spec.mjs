@@ -494,6 +494,9 @@ test(scenario, { timeout: scaleOnset ? 120000 : profileOnly ? maximum === 6 ? 60
     for (const sample of snapshots) {
       assert.ok(!sample.snapshotError, sample.snapshotError);
       assert.equal(sample.diagnostics.protocol.head, 'php'); assert.equal(sample.diagnostics.protocol.data, 'kingrt-iibin');
+      assert.equal(sample.diagnostics.protocol.iibin.backend, 'king-iibin-wasm');
+      if (participants > 1) assert.ok(sample.diagnostics.protocol.iibin.encodes > 0 && sample.diagnostics.protocol.iibin.decodes > 0,
+        'Actual browser traffic must execute native IIBIN encoding and decoding');
       assert.equal(sample.diagnostics.media.codec, 'wlvc'); assert.equal(sample.diagnostics.media.audioCodec, 'opus');
       assert.equal(sample.diagnostics.media.audioEncoder.backend, 'browser-opus-webcodecs');
       assert.equal(sample.encoderBackend, 'king-wlvc-wasm-worker');
@@ -571,11 +574,16 @@ test(scenario, { timeout: scaleOnset ? 120000 : profileOnly ? maximum === 6 ? 60
   async function encryptedChat() {
     if (!onsetOnly) await Promise.all(pages.map(page => page.evaluate(() => { window.__kingrtWire.inspectUntil = Date.now() + 1000; })));
     const chatText = 'synthetic original KingRT encrypted chat proof';
-    assert.equal(await pages[0].evaluate(async text => {
-      const { KIND } = await import('/src/packet.js');
-      return window.__kingrt.mesh.publish({ kind: KIND.CHAT, payload: new TextEncoder().encode(text) });
-    }, chatText), true);
-    await Promise.all(pages.slice(1).map(page => page.waitForFunction(text => window.__testChats.some(message => message.text === text), chatText, { timeout: 5000, polling: 250 })));
+    const sender = pages[0];
+    await sender.locator('#toggle-chat').click();
+    await sender.locator('#message').fill(chatText);
+    if (!onsetOnly) await sender.evaluate(() => { window.__kingrtWire.inspectUntil = Date.now() + 1000; });
+    await sender.locator('#send').click();
+    await Promise.all(pages.map((page, index) => page.waitForFunction(({ text, index }) => {
+      const rendered = document.getElementById('messages').textContent.includes(text);
+      return rendered && (!index || window.__testChats.some(message => message.text === text));
+    }, { text: chatText, index }, { timeout: 5000, polling: 250 })));
+    await sender.locator('#close-chat').click();
     proof.encryptedChatDelivered = true;
   }
 
@@ -654,7 +662,17 @@ test(scenario, { timeout: scaleOnset ? 120000 : profileOnly ? maximum === 6 ? 60
     await phase('leave-rejoin', async () => {
       await pages.at(-1).locator('#leave').click();
       await Promise.all(pages.slice(0, -1).map(page => page.waitForFunction(count => window.__kingrt.mesh.peers.size === count - 2, maximum, { timeout: 10000, polling: 250 })));
-      await pages.at(-1).locator('#join').click(); await pages.at(-1).waitForFunction(() => window.__kingrt.joined, null, { timeout: 15000, polling: 250 });
+      const listener = pages.at(-1);
+      const before = await listener.evaluate(() => window.__kingrtWire.syntheticCaptureCalls);
+      await listener.locator('#listen').click();
+      await listener.waitForFunction(() => window.__kingrt.joined, null, { timeout: 15000, polling: 250 });
+      assert.equal(await listener.evaluate(() => window.__kingrtWire.syntheticCaptureCalls), before);
+      assert.equal(await listener.evaluate(() => window.__kingrt.stream.getTracks().length), 0);
+      assert.equal(await listener.locator('#messages p').count(), 0);
+      await listener.locator('#toggle-mic').click();
+      await listener.locator('#toggle-camera').click();
+      await listener.waitForFunction(() => window.__kingrt.stream.getTracks().length === 2, null, { timeout: 5000 });
+      proof.listenerEnabledBothDevices = true;
       const afterRejoin = await counters(); await ready(maximum, afterRejoin); proof.leaveRejoinFreshCoverage = true;
     }, 39000);
     await phase('signaling-reconnect', async () => {

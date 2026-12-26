@@ -1,6 +1,5 @@
 const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, shell } = require('electron');
 const fs = require('node:fs/promises');
-const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { X509Certificate } = require('node:crypto');
@@ -91,15 +90,12 @@ async function startHost(nextSettings) {
     const httpsAddress = host.address('https');
     const httpPort = httpAddress?.port || settings.port;
     const httpsPort = httpsAddress?.port || settings.httpsPort;
-    const addresses = [...new Set(Object.values(os.networkInterfaces()).flat()
-      .filter(entry => entry && !entry.internal && entry.family === 'IPv4')
-      .map(entry => entry.address))];
     const publicCertificate = await fs.readFile(path.join(app.getPath('userData'), 'tls', 'ca.pem'));
     return publish({
       status: 'running',
       message: 'Your server is ready. Keep this window open while people are in the call.',
       localURL: `http://localhost:${httpPort}/`,
-      lanURLs: addresses.map(address => `https://${address}:${httpsPort}/`),
+      lanURLs: host.lanAddresses.map(address => `https://${address}:${httpsPort}/`),
       certificateFingerprint: new X509Certificate(publicCertificate).fingerprint256,
     });
   } catch (error) {
@@ -109,10 +105,9 @@ async function startHost(nextSettings) {
 }
 
 function roomURL(base, room) {
-  const name = String(room || 'friends').trim();
-  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(name)) throw new Error('Use 1–64 letters, numbers, hyphens or underscores for the room.');
+  if (typeof room !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(room)) throw new Error('Use 1–80 letters, numbers, hyphens or underscores for the room.');
   const url = new URL(base);
-  url.searchParams.set('room', name);
+  url.searchParams.set('room', room.toLowerCase());
   return url.href;
 }
 
@@ -151,7 +146,7 @@ async function launch() {
   window = new BrowserWindow({
     width: 900, height: 780, minWidth: 600, minHeight: 620,
     show: process.env.KINGRT_DESKTOP_SMOKE !== '1',
-    title: 'KingRT Host', backgroundColor: '#0b121b',
+    title: 'KingRT Host', backgroundColor: '#121219',
     icon: path.join(__dirname, 'assets', 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -214,14 +209,16 @@ async function launch() {
       });
       request.on('error', reject);
     });
-    for (const asset of ['/', '/src/app.js', '/src/mesh.js', '/src/media.js', '/src/packet.js', '/src/media-kinds.js', '/src/codecs/opus.js', '/src/codecs/king-audio-codec.js', '/src/codecs/king-video.js', '/src/codecs/wlvc-worker.js', '/src/security/gossip.js', '/src/security/session.js', '/src/security/core.js', '/src/kingrt/iibin.js', '/src/kingrt/gossip.js', '/codecs/wlvc.js', '/src/audio-worklet.js', '/shared/topology.mjs']) {
+    for (const asset of ['/', '/icon.svg', '/icons.svg', '/twilight.svg', '/style.css', '/src/app.js', '/src/rooms.js', '/src/mesh.js', '/src/media.js', '/src/packet.js', '/src/media-kinds.js', '/src/codecs/opus.js', '/src/codecs/king-audio-codec.js', '/src/codecs/king-video.js', '/src/codecs/wlvc-worker.js', '/src/security/gossip.js', '/src/security/session.js', '/src/security/core.js', '/src/kingrt/iibin-wasm.js', '/src/kingrt/gossip.js', '/codecs/iibin/iibin.wasm', '/codecs/wlvc.js', '/src/audio-worklet.js', '/shared/topology.mjs']) {
       const assetResponse = await fetch(new URL(asset, state.localURL));
       if (!assetResponse.ok || !(await assetResponse.text()).length) throw new Error(`Missing packaged browser asset: ${asset}`);
     }
     const config = await (await fetch(new URL('/api/config', state.localURL))).json();
     if (config.protocol !== 'kingrt-php-iibin' || config.codecs?.video !== 'wlvc_wasm' || config.codecs?.audio !== 'opus' || config.protectedMediaRequired !== true) throw new Error('Packaged host does not advertise the original King codec/protocol stack.');
-    const wasmResponse = await fetch(new URL('/codecs/wlvc.wasm', state.localURL));
-    if (!wasmResponse.ok || wasmResponse.headers.get('content-type') !== 'application/wasm' || !WebAssembly.validate(await wasmResponse.arrayBuffer())) throw new Error('Packaged original King WASM module is missing or invalid.');
+    for (const asset of ['/codecs/wlvc.wasm', '/codecs/iibin/iibin.wasm']) {
+      const wasmResponse = await fetch(new URL(asset, state.localURL));
+      if (!wasmResponse.ok || wasmResponse.headers.get('content-type') !== 'application/wasm' || !WebAssembly.validate(await wasmResponse.arrayBuffer())) throw new Error(`Packaged WASM module is missing or invalid: ${asset}`);
+    }
     const discoveryPort = host.stunAddress()?.port;
     if (!discoveryPort) throw new Error('Packaged host did not start local UDP discovery.');
     const packet = Buffer.alloc(20);

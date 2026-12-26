@@ -1,14 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { IIBINDecoder, IIBINEncoder, MessageType } from '../src/kingrt/iibin.js';
+import { readFile } from 'node:fs/promises';
+import { IIBINDecoder, IIBINEncoder, MessageType } from '../src/kingrt/iibin-wasm.js';
 import { GOSSIP_IIBIN_ENVELOPE_CONTRACT, GOSSIP_IIBIN_CODEC } from '../src/kingrt/gossip.js';
 import { KingGossipController } from '../src/kingrt/runtime.js';
 import { buildTopology } from '../shared/topology.mjs';
 import { KIND, isAudioKind, MAX_PACKET_BYTES, MAX_FRAME_BYTES, CHUNK_BYTES, SeenPackets, FrameAssembler, GossipPacketEncoder, fragmentMessages, fragmentFrame, parsePacket, forwardPacket, validateIibin, encodeGossipMessage } from '../src/packet.js';
 
 const frame = (overrides = {}) => ({ origin: '1', sequence: 7, kind: KIND.WLVC, payload: Uint8Array.from({ length: 18000 }, (_, index) => index % 251), timestamp: 123456, width: 320, height: 192, key: true, ...overrides });
+const malformed = JSON.parse(await readFile(new URL('./fixtures/iibin-v1-vectors.json', import.meta.url), 'utf8')).malformed;
 
-test('live packet format is decoded by the original KingRT IIBIN implementation', () => {
+test('live packet format uses the native IIBIN wire contract', () => {
   const source = frame(), packets = fragmentFrame(source), assembler = new FrameAssembler();
   assert.ok(packets.length > 1);
   let reconstructed;
@@ -30,7 +32,7 @@ test('live packet format is decoded by the original KingRT IIBIN implementation'
   assert.equal(assembler.frames.size, 0);
 });
 
-test('maximum protected frame reassembles exactly and every fragment survives original codec roundtrip', () => {
+test('maximum protected frame reassembles exactly and every fragment survives the native codec', () => {
   const source = frame({ payload: new Uint8Array(MAX_FRAME_BYTES).fill(37) }), assembler = new FrameAssembler();
   let result;
   for (const buffer of fragmentFrame(source)) result = assembler.push(parsePacket(buffer));
@@ -68,7 +70,7 @@ test('neighbor serialization reuse preserves original bytes and independent buff
   encoder.clear(); assert.equal(encoder.previous, null);
 });
 
-test('reused original encoder remains byte-exact across scratch growth, offset views and mutable payload tails', t => {
+test('reused native encoder preserves bytes across frame sizes, offset views and mutable payload tails', t => {
   t.mock.method(Date, 'now', () => 1792570000000);
   const encoder = new GossipPacketEncoder(), scratch = encoder.encoder, retained = [];
   for (let index = 0; index < 120; index++) {
@@ -101,11 +103,7 @@ test('original envelope contract, malformed lengths and trailing bytes are rejec
   assert.equal(validateIibin(trailing.buffer), false);
   const declared = packet.slice(0); new DataView(declared).setUint32(6, 0xffffffff, true);
   assert.equal(validateIibin(declared), false);
-  const unsafe = new IIBINDecoder(packet).decode(); unsafe.data = Object.create(null); unsafe.data.__proto__ = 'poison';
-  assert.equal(validateIibin(new IIBINEncoder().encode(unsafe)), false);
-  const deep = new IIBINDecoder(packet).decode(); let nested = {}; deep.data = nested;
-  for (let index = 0; index < 20; index++) { nested.next = {}; nested = nested.next; }
-  assert.equal(validateIibin(new IIBINEncoder().encode(deep)), false);
+  for (const { hex } of malformed) assert.equal(validateIibin(Uint8Array.from(Buffer.from(hex, 'hex')).buffer), false);
 });
 
 test('fragment metadata cannot mix frames or escape retained-byte and time bounds', () => {

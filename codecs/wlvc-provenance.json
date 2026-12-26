@@ -1,0 +1,36 @@
+{
+  "upstream": {
+    "repository": "https://github.com/sashakolpakov/king",
+    "commit": "1c438d82",
+    "nativePath": "demo/video-chat/frontend-vue/src/lib/wasm/cpp",
+    "generatedPath": "demo/video-chat/frontend-vue/src/lib/wasm",
+    "originalGeneratedSha256": {
+      "wlvc.js": "4c59ce801a7ea5ae749c7515d66e914f7c5297e54cdc130a18d712917599ca15",
+      "wlvc.wasm": "0b3138f2c355f200f927a525fb4b5971b07bf587f55ea0145dca5373054d93ac"
+    },
+    "sources": {
+      "native/audio.cpp": "1333faec13528bf9a9d8ae4b928bd533be9f0b0855a68bae5c0ace0028b71902",
+      "native/audio.h": "fa4ad058fbeb1391fb4419fde2ef607362356e20ddde64fadd0a46c7db895515",
+      "native/background_segmenter.cpp": "a60c0ac796faf2677936b8d2031008ffbde570f4804b57def5dc9c23854c71d0",
+      "native/background_segmenter.h": "44240856b5f017a8b2d133cea969505a7584847839e13ef45c043f6154e21882",
+      "native/codec.cpp": "ad1aa312c780805082403c4973e5c3b306b5e155a0cf586d2eb4d1846d1f5a6d",
+      "native/codec.h": "42b3301b4a51418f6fd78bb9bbbf01fa09a96196de424e380aca85588ef94da5",
+      "native/dwt.cpp": "22ac5a1fad400a4a9b805499a72226e8694562f188aa51304d83968bd0bc66bc",
+      "native/dwt.h": "6afa168984e01ad3bea66c883a7af37a0c705763c9668854ebdeac8f9d80fbb7",
+      "native/entropy.cpp": "a3e6e482d2c20bb1bf980c94510cfc18b80e98c78a9a70101e4eee960cafd023",
+      "native/entropy.h": "eeae5cf74010cfd212442792c8f3d4c733270f216984507e8eeb4c6b86130a6e",
+      "native/exports.cpp": "9ea648855f1259cd1a28a9e2f418aaadc619ef63e49d2ea39d6f88cbc3758105",
+      "native/motion.cpp": "6cdb6406a1aee8f01faa757667c56b75f737182f2505aa7d7715cf9b51e1a7dd",
+      "native/motion.h": "7cec74bd8e5bdf099595584c3bb09bcb4d51f1fc2741bf9d45bb458ec7393997",
+      "native/quantize.cpp": "3019d2124630fc6425e0b1dfe15b5907f2d4efa943397ee6f501c79d0b131a7b",
+      "native/quantize.h": "f25aa04a33bae091709800c9b330ffcade5fdacb3550865d529b47e9259d34d1"
+    }
+  },
+  "patches": [
+    {
+      "file": "patches/0001-closed-loop-temporal-reference.patch",
+      "sha256": "3973f979476794bcb7dc07cb2995b51e39496686793b648c906cd1feb4571615",
+      "description": "Reconstruct the encoder reference from transmitted quantized planes and commit prediction state only after successful encoding."
+    }
+  ]
+}

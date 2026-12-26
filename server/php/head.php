@@ -268,7 +268,9 @@ final class KingrtPhpHead
             if (!isset($this->rooms[$room]['links'][$edge])) { $this->fail($id, 'not_neighbor', 'Repair requires an assigned neighbor'); return; }
             // Execute original health normalization; storage remains bounded in this head.
             videochat_gossipmesh_sanitize_topology_health_observation($command);
-            $this->rooms[$room]['failed'][$edge] = microtime(true) * 1000 + ($this->options['repairCooldownMs'] ?? 5000);
+            // Keep failed pairs excluded long enough for other candidate links
+            // to finish their bounded connection attempts before retrying.
+            $this->rooms[$room]['failed'][$edge] = microtime(true) * 1000 + ($this->options['repairCooldownMs'] ?? 60000);
             $this->event('repair', ['room' => $room, 'id' => (string) $member['user_id'], 'peer' => $command['lost_peer_id']]);
             $this->broadcast($room, $command['reason'] ?: 'topology_repair'); return;
         }

@@ -1,6 +1,6 @@
-// The original KingRT Emscripten module and WASM are a matching asset pair.
+// The patched native KingRT Emscripten module and WASM are a matching asset pair.
 // Share one heap within each JS realm; workers naturally have their own heap.
-export const WLVC_ASSET_REVISION = 'king-1c438d82-csp-13744e9a';
+export const WLVC_ASSET_REVISION = 'king-1c438d82-closed-loop-v1';
 let loading = null;
 
 export function loadWlvcModule({ wasmBinary } = {}) {

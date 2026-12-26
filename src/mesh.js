@@ -1,3 +1,4 @@
+import { roomName } from './rooms.js';
 import { MediaRuntime } from './media.js';
 import { KIND, MAX_TTL, SeenPackets, FrameAssembler, GossipPacketEncoder, fragmentMessages, parsePacket, packetFromMessage, isPeerId, isAudioKind } from './packet.js';
 import { GossipSender } from './gossip-sender.js';
@@ -5,6 +6,8 @@ import { KingGossipController } from './kingrt/runtime.js';
 import { computeTtl } from './kingrt/gossip.js';
 import { createKingGossipSecurity } from './security/gossip.js';
 import { mediaKind } from './media-kinds.js';
+import { iibinDiagnostics } from './kingrt/iibin-wasm.js';
+import { peerIceServers, isRelayCandidate, peerDescription } from '../shared/ice.js';
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
@@ -55,6 +58,8 @@ export class MeshClient extends EventTarget {
     this.diagnosticTimes = new Map();
     this.diagnosticCounts = {};
     this.session = 0;
+    this.connectivity = 'idle';
+    this.noPeerSince = null;
   }
 
   emit(type, detail) {
@@ -82,7 +87,7 @@ export class MeshClient extends EventTarget {
 
   diagnostics() {
     return {
-      at: Date.now(), runtimeVersion: this.runtimeVersion, state: this.state, id: this.id, epoch: this.epoch,
+      at: Date.now(), runtimeVersion: this.runtimeVersion, state: this.state, connectivity: this.connectivity, id: this.id, epoch: this.epoch,
       visibility: typeof document === 'undefined' ? null : document.visibilityState,
       signalingState: this.socket?.readyState ?? null,
       stats: { ...this.stats }, counters: { ...this.diagnosticCounts },
@@ -101,7 +106,8 @@ export class MeshClient extends EventTarget {
         lastPresenceAt: peer.lastSeen ?? null, lastRenderedAt: this.renderTimes.get(peer.id) ?? null })),
       media: this.media?.diagnostics() ?? null,
       transport: this.latestTransportStats,
-      protocol: { data: 'kingrt-iibin', routing: 'KingRT GossipController', head: 'php',
+      protocol: { data: 'kingrt-iibin', routing: 'KingRT GossipController', head: 'php', connectivity: 'peer-only',
+        iibin: iibinDiagnostics(),
         serializedPackets: this.packetEncoder.misses || 0, reusedPacketSerializations: this.packetEncoder.hits || 0 },
       security: this.security?.diagnostics() ?? null,
       recent: this.diagnosticHistory.slice(-40),
@@ -176,7 +182,7 @@ export class MeshClient extends EventTarget {
     endpoint.protocol = endpoint.protocol === 'https:' || endpoint.protocol === 'wss:' ? 'wss:' : 'ws:';
     endpoint.pathname = '/ws'; endpoint.search = ''; endpoint.hash = '';
     this.url = endpoint.href;
-    this.room = room;
+    this.room = roomName(room);
     this.name = name;
     this.wantConnected = true;
     this.session++;
@@ -191,6 +197,11 @@ export class MeshClient extends EventTarget {
         this.emit('frame', { peerId, frame });
       },
       onError: message => this.emit('error', { message }),
+      onDeviceEnded: kind => {
+        if (session !== this.session || !this.wantConnected) return;
+        this.publishPresence();
+        this.emit('device-ended', { kind });
+      },
       onStats: () => this.emitStats(),
       onDiagnostic: (event, detail) => this.diagnostic(event, detail, 5000),
     });
@@ -274,13 +285,14 @@ export class MeshClient extends EventTarget {
   }
 
   sendSignal(message) {
+    if (message.type === 'signal' && isRelayCandidate(message.candidate)) return false;
     if (this.socket?.readyState !== WebSocket.OPEN || this.socket.bufferedAmount >= 256 * 1024) return false;
     let outbound = message;
     if (message.type === 'signal') {
       const type = message.description ? message.description.type : 'ice';
       outbound = { type: `call/${type}`, target_user_id: Number(message.to), payload: {
         kind: `webrtc_${type}`, runtime_path: 'gossipmesh', room_id: this.room, link_generation: message.link,
-        ...(message.description ? { sdp: message.description } : { candidate: message.candidate }),
+        ...(message.description ? { sdp: peerDescription(message.description) } : { candidate: message.candidate }),
       } };
     } else if (message.type === 'repair') {
       outbound = { type: 'gossip/topology-repair/request', lane: 'ops', payload: {
@@ -307,7 +319,7 @@ export class MeshClient extends EventTarget {
     try {
       const config = await request('/api/config');
       if (config.protocol !== 'kingrt-php-iibin' || config.protectedMediaRequired !== true) throw Error('This call requires the KingRT PHP/IIBIN host');
-      this.iceServers = Array.isArray(config.iceServers) ? config.iceServers : [];
+      this.iceServers = peerIceServers(config.iceServers);
       const resolved = await request(`/api/calls/resolve/${encodeURIComponent(this.room)}`);
       const callId = resolved.result?.call?.id;
       if (typeof callId !== 'string') throw Error('The KingRT PHP head did not resolve this call');
@@ -328,7 +340,9 @@ export class MeshClient extends EventTarget {
     this.gossip = new KingGossipController(this.room, this.callId);
     this.gossip.setDataLaneConfig({ enabled: true, mode: 'active', publish: true, receive: true, diagnosticsLabel: 'gossip_data_active' });
     this.gossip.setDataTransport({ kind: 'rtc_datachannel', sendData: (target, message, from) => {
-      if (from === this.id) this.sendGossipTo(target, message);
+      if (from !== this.id) return;
+      const accepted = this.sendGossipTo(target, message);
+      if (accepted && this.publishing?.origin === message.publisher_id) this.publishing.queued = true;
     } });
     this.gossip.addPeer(this.id);
     this.gossip.onDataMessage(delivery => {
@@ -383,8 +397,10 @@ export class MeshClient extends EventTarget {
     if (!this.id || !message || message.type !== 'topology_hint' || message.lane !== 'ops' || message.room_id !== this.room || message.call_id !== this.callId || message.peer_id !== this.id) return;
     if (!Number.isSafeInteger(message.topology_epoch) || message.topology_epoch < this.epoch || !Array.isArray(message.neighbors) || message.neighbors.length > 4) return;
     if (!message.neighbors.every(value => value.transport === 'rtc_datachannel' && value.codec === 'iibin' && this.peers.has(value.peer_id) && typeof value.link_generation === 'string' && value.link_generation.length <= 128)) return;
+    // The head assigns zero hops to a solo room, including after the last guest leaves.
+    const minTtl = this.peers.size === 0 && message.neighbors.length === 0 ? 0 : 1;
+    if (!Number.isInteger(message.ttl) || message.ttl < minTtl || message.ttl > MAX_TTL) throw Error('The supervised gossip TTL is missing or invalid');
     this.epoch = message.topology_epoch;
-    if (!Number.isInteger(message.ttl) || message.ttl < 1 || message.ttl > MAX_TTL) throw Error('The supervised gossip TTL is missing or invalid');
     this.gossipTtl = message.ttl;
     this.neighbors = new Set(message.neighbors.map(value => value.peer_id));
     this.linkGenerations = new Map(message.neighbors.map(value => [value.peer_id, value.link_generation]));
@@ -398,7 +414,7 @@ export class MeshClient extends EventTarget {
 
   ensureLink(id) {
     if (this.links.has(id) || !this.neighbors.has(id)) return this.links.get(id);
-    const pc = new RTCPeerConnection({ iceServers: this.iceServers || [], bundlePolicy: 'max-bundle' });
+    const pc = new RTCPeerConnection({ iceServers: peerIceServers(this.iceServers), bundlePolicy: 'max-bundle' });
     const record = { id, pc, channel: null, link: this.linkGenerations.get(id), candidates: [], created: Date.now(), closed: false,
       ice: { generated: 0, sent: 0, gatherEndEvents: 0, gated: 0, serializationErrors: 0, received: 0, queued: 0, applied: 0, rejected: 0, stale: 0, localTypes: {}, remoteTypes: {} } };
     this.links.set(id, record);
@@ -412,6 +428,7 @@ export class MeshClient extends EventTarget {
       record.ice.generated++;
       const type = candidateType(candidate);
       record.ice.localTypes[type] = (record.ice.localTypes[type] || 0) + 1;
+      if (isRelayCandidate(candidate)) { record.ice.gated++; this.diagnostic('candidate-local-gated', { peerId: id, reason: 'relay-disabled', candidateType: type }); return; }
       if (record.closed || !record.link) { record.ice.gated++; this.diagnostic('candidate-local-gated', { peerId: id, reason: record.closed ? 'closed' : 'missing-generation', candidateType: type }); return; }
       try {
         const sent = this.sendSignal({ type: 'signal', to: id, link: record.link, candidate: candidate.toJSON() });
@@ -506,7 +523,7 @@ export class MeshClient extends EventTarget {
     }
     let record = this.ensureLink(id);
     if (message.description) {
-      const description = message.description;
+      const description = peerDescription(message.description);
       if (!['offer', 'answer'].includes(description.type)) return;
       if (description.type === 'offer') {
         if (Number(id) > Number(this.id)) return;
@@ -534,6 +551,7 @@ export class MeshClient extends EventTarget {
       const type = candidateType(message.candidate);
       record.ice.remoteTypes[type] = (record.ice.remoteTypes[type] || 0) + 1;
       this.diagnostic('candidate-received', { peerId: id, candidateType: type });
+      if (isRelayCandidate(message.candidate)) { await this.applyCandidate(record, message.candidate); return; }
       if (generation && record.link && generation !== record.link) return;
       if (!record.pc.remoteDescription) {
         if (record.candidates.length < 64) {
@@ -545,6 +563,11 @@ export class MeshClient extends EventTarget {
   }
 
   async applyCandidate(record, candidate) {
+    if (isRelayCandidate(candidate)) {
+      record.ice.rejected++;
+      this.diagnostic('candidate-rejected', { peerId: record.id, reason: 'relay-disabled' });
+      return;
+    }
     try {
       await record.pc.addIceCandidate(candidate);
       if (!record.closed) { record.ice.applied++; this.diagnostic('candidate-applied', { peerId: record.id, candidateType: candidateType(candidate) }); }
@@ -601,6 +624,23 @@ export class MeshClient extends EventTarget {
     for (const [id, record] of this.links) {
       if (record.channel?.readyState !== 'open' && Date.now() - record.created > 30000) this.requestRepair(id);
     }
+    this.checkConnectivity();
+  }
+
+  checkConnectivity(now = Date.now()) {
+    let state;
+    if (!this.wantConnected || !this.id) state = 'idle';
+    else if (!this.peers.size) state = 'waiting';
+    else if ([...this.links.values()].some(record => !record.closed && record.channel?.readyState === 'open')) state = 'connected';
+    else {
+      this.noPeerSince ??= now;
+      state = now - this.noPeerSince >= 45000 ? 'unreachable' : 'connecting';
+    }
+    if (state !== 'connecting' && state !== 'unreachable') this.noPeerSince = null;
+    if (state === this.connectivity) return;
+    this.connectivity = state;
+    this.diagnostic('connectivity', { state });
+    this.emit('connectivity', { state });
   }
 
   sendGossipTo(id, message) {
@@ -626,11 +666,12 @@ export class MeshClient extends EventTarget {
       const payload = frame.kind === KIND.CONTROL ? complete.payload : await this.security.protect(complete);
       if (!this.wantConnected || context !== this.session || !this.gossip || media !== this.media ||
         group === 'audio' && captureRevision !== media?.captureRevision || group === 'video' && captureRevision !== media?.videoEncodingRevision) return false;
-      const publishing = { origin: this.id, rejected: false }; this.publishing = publishing;
+      const publishing = { origin: this.id, rejected: false, queued: false }; this.publishing = publishing;
       try {
         for (const message of fragmentMessages({ ...complete, payload, ttl: this.gossipTtl || computeTtl(this.peers.size + 1) })) this.gossip.publishFrame(this.id, message);
       } finally { this.publishing = null; }
-      return !publishing.rejected;
+      // A chat draft must survive a link closing while encryption was in flight.
+      return !publishing.rejected && (frame.kind !== KIND.CHAT || publishing.queued);
     } catch (error) {
       this.diagnostic('protected-send-wait', { reason: error.message || 'security-not-ready' }, 5000); return false;
     }
@@ -679,6 +720,17 @@ export class MeshClient extends EventTarget {
     this.publish({ kind: KIND.PRESENCE, payload: encoder.encode(JSON.stringify({ microphone: this.media.microphone, camera: this.media.camera })) });
   }
 
+  async enableDevice(kind) {
+    const media = this.media, session = this.session;
+    if (!media || !this.wantConnected) throw new DOMException('No active call', 'AbortError');
+    const stream = await media.enableDevice(kind);
+    if (media !== this.media || session !== this.session || !this.wantConnected) {
+      throw new DOMException('Device request canceled', 'AbortError');
+    }
+    this.publishPresence();
+    return stream;
+  }
+
   setMicrophone(enabled) { this.media?.setMicrophone(enabled); this.publishPresence(); }
   setCamera(enabled) { this.media?.setCamera(enabled); this.publishPresence(); }
   resumeAudio() { return this.media?.resumeAudio(); }
@@ -691,6 +743,7 @@ export class MeshClient extends EventTarget {
   isPeerMuted(peerId) { return this.media?.isPeerMuted?.(peerId) === true; }
 
   emitPeers() {
+    this.checkConnectivity();
     const peers = [...this.peers.values()].map(peer => ({ ...peer, muted: this.isPeerMuted(peer.id), neighbor: this.neighbors.has(peer.id), connected: this.links.get(peer.id)?.channel?.readyState === 'open' || Boolean(peer.lastSeen && Date.now() - peer.lastSeen < 7000) }));
     this.emit('peers', peers);
   }
@@ -717,6 +770,7 @@ export class MeshClient extends EventTarget {
     this.packetEncoder.clear();
     this.peers.clear(); this.neighbors.clear(); this.seen.clear(); this.assembler.clear(); this.repairTimes.clear(); this.repairFailures.clear(); this.linkGenerations.clear(); this.renderTimes.clear(); this.transportPrevious.clear();
     this.lastConnectionCheck = null; this.repairGraceUntil = 0;
+    this.noPeerSince = null;
     this.transportSample = null; this.latestTransportStats = null;
     this.setState('idle', 'Call ended'); this.emitPeers(); this.emitStats();
   }

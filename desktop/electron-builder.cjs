@@ -11,6 +11,7 @@ module.exports = {
     'desktop/main.cjs', 'desktop/preload.cjs', 'desktop/dashboard.*', 'desktop/assets/**',
     'desktop/runtime.cjs', 'desktop/runtime/lock.json', 'codecs/wlvc.js', 'codecs/wlvc.wasm', 'codecs/wlvc-build.json',
     'codecs/audio/king-audio.wasm', 'codecs/audio/king-audio-build.json',
+    'codecs/iibin/iibin.wasm', 'codecs/iibin/iibin-build.json',
     'server/**', 'public/**', 'src/**', 'shared/**', 'package.json', 'LICENSE',
   ],
   extraResources: [{ from: 'server/php', to: 'php-head', filter: ['**/*.php', 'upstream/provenance.json', 'native/**', 'README.md'] }],

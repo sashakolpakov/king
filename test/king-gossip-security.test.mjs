@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { IIBINEncoder, MessageType } from '../src/kingrt/iibin.js';
+import { IIBINEncoder, MessageType } from '../src/kingrt/iibin-wasm.js';
 import { KIND } from '../src/packet.js';
 import { createKingGossipSecurity } from '../src/security/gossip.js';
 

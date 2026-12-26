@@ -98,7 +98,7 @@ test('one encoder and up to nine independent WASM decoders retain fixed heaps du
   // shared-host timing threshold or presented as whole-call CPU usage.
 });
 
-test('wire cost uses actual original serializers and crypto, and labels its forwarding model', async () => {
+test('wire cost uses native IIBIN and actual crypto, and labels its forwarding model', async () => {
   const { profile, create } = await implementation, codec = await create();
   let payload;
   try { payload = codec.encode(makeTone({ length: profile.frameSamples, amplitude: 0.1 })); }

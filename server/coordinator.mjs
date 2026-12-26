@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { X509Certificate } from 'node:crypto';
 import { networkInterfaces } from 'node:os';
 import { createPhpHead } from './php/adapter.mjs';
+import { peerIceServers } from '../shared/ice.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.wasm': 'application/wasm', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json' };
@@ -17,6 +18,7 @@ const controlPath = path => /^\/api\/(?:calls(?:\/|$)|call-access\/)/.test(path)
 // channels carry media/chat/security; neither process is a media relay.
 export function createCoordinator(options = {}) {
   const { port = 8080, host = '0.0.0.0', maxPeers = 10, staticRoot = ROOT, iceServers = [] } = options;
+  peerIceServers(iceServers);
   for (const value of [port, options.https?.port ?? 8443]) if (!Number.isInteger(value) || value < 0 || value > 65535) throw Error('Invalid listener port');
   if (!Number.isInteger(maxPeers) || maxPeers < 2 || maxPeers > 10) throw Error('maxPeers must be between 2 and 10');
   const sockets = new Set(), proxies = new Set(), pendingRequests = new Set();
@@ -95,7 +97,7 @@ export function createCoordinator(options = {}) {
     if (pathname === '/api/config') {
       const lanAddresses = options.lanAddresses ?? [...new Set(Object.values(networkInterfaces()).flat().filter(value => value && value.family === 'IPv4' && !value.internal).map(value => value.address))];
       return json(res, 200, { protocolVersion: 3, protocol: 'kingrt-php-iibin', codecs: { video: 'wlvc_wasm', audio: 'opus' }, protectedMediaRequired: true,
-        signalingPath: '/ws', iceServers, maxPeers, mediaRelay: false, lanAddresses, httpsPort: httpsServer?.address()?.port ?? null,
+        signalingPath: '/ws', iceServers: peerIceServers(iceServers), connectivityPolicy: 'peer-only', maxPeers, mediaRelay: false, lanAddresses, httpsPort: httpsServer?.address()?.port ?? null,
         ...(fingerprint ? { certificateFingerprint: fingerprint } : {}) });
     }
     if (['/certificate.pem', '/certificate.cer'].includes(pathname) && options.https) {
@@ -106,7 +108,7 @@ export function createCoordinator(options = {}) {
     let base, relative;
     if (pathname.startsWith('/src/')) { base = resolve(staticRoot, 'src'); relative = pathname.slice(5); }
     else if (pathname.startsWith('/shared/')) { base = resolve(staticRoot, 'shared'); relative = pathname.slice(8); }
-    else if (['/codecs/wlvc.js', '/codecs/wlvc.wasm', '/codecs/audio/king-audio.wasm'].includes(pathname)) { base = resolve(staticRoot, 'codecs'); relative = pathname.slice(8); }
+    else if (['/codecs/wlvc.js', '/codecs/wlvc.wasm', '/codecs/audio/king-audio.wasm', '/codecs/iibin/iibin.wasm'].includes(pathname)) { base = resolve(staticRoot, 'codecs'); relative = pathname.slice(8); }
     else { base = resolve(staticRoot, 'public'); relative = pathname === '/' ? 'index.html' : pathname.slice(1); }
     const path = resolve(base, relative);
     if (!path.startsWith(base + sep) || relative.split('/').some(part => part.startsWith('.')) || pathname.includes('\\') || pathname.includes('\0')) return json(res, 404, { error: 'Not found' });

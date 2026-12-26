@@ -274,11 +274,11 @@ export async function auditResources({ profile, create }, { frames = 600, wallTi
     wallTimeCapMsPerLevel: wallTimeCapMs, cases: results };
 }
 
-// Uses the actual KWA1 kind, original serializers and encrypted gossip adapter.
+// Uses the actual KWA1 kind, native IIBIN and encrypted gossip adapter.
 // Key exchange and packet delivery stay inside this process; no sockets/server.
 export async function auditWireCost(packets, profile) {
   const [{ IIBINEncoder, MessageType }, { createKingGossipSecurity }, { KIND, fragmentFrame, parsePacket, FrameAssembler }] = await Promise.all([
-    import('../src/kingrt/iibin.js'), import('../src/security/gossip.js'), import('../src/packet.js')]);
+    import('../src/kingrt/iibin-wasm.js'), import('../src/security/gossip.js'), import('../src/packet.js')]);
   if (!Number.isInteger(KIND.KWA1)) throw Error('KWA1 packet admission is unavailable; the audit will not substitute another codec kind.');
   const signals = [], nodes = new Map(), kind = KIND.KWA1;
   const encoder = new IIBINEncoder(), reports = [], pending = [];
@@ -326,7 +326,7 @@ export async function auditWireCost(packets, profile) {
         modeledTenPeerAverageUploadMbps: applicationBytes * 8 * packetsPerSecond * 21 / 1e6 });
     }
     await Promise.all(pending);
-    return { scope: 'Actual KWA1 admission, original IIBIN serialization, AES-GCM KPMF envelopes, outer IIBIN fragments and authenticated receive adapter, generated codec packets only. Two admitted sessions inside this process, without sockets. Ten-peer rate is a topology calculation with 21 transmissions per origin packet across the ten-peer flood, averaged over ten peers and ten origins. Excludes video, headers, Wi-Fi airtime, loss, repair and heterogeneous paths.',
+    return { scope: 'Actual KWA1 admission, native IIBIN serialization, AES-GCM KPMF envelopes, outer IIBIN fragments and authenticated receive adapter, generated codec packets only. Two admitted sessions inside this process, without sockets. Ten-peer rate is a topology calculation with 21 transmissions per origin packet across the ten-peer flood, averaged over ten peers and ten origins. Excludes video, headers, Wi-Fi airtime, loss, repair and heterogeneous paths.',
       runtimeDiscriminator: kind, discriminatorIsStandIn: false, authenticatedRoundTrips,
       runtimeAdmissionTested: true, networkDeliveryTested: false, cases: reports };
   } finally { for (const node of nodes.values()) node.close(); }

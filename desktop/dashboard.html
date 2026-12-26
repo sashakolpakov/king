@@ -10,14 +10,27 @@
 </head>
 <body>
   <main>
-    <header><img src="assets/icon.png" alt="" width="56" height="56"><div><p class="eyebrow">YOUR COMPUTER. YOUR CALL.</p><h1>KingRT Host</h1></div></header>
+    <header><img src="assets/icon.png" alt="" width="56" height="56"><div><p class="eyebrow">LOCAL CALLS</p><h1>KingRT Host</h1></div></header>
     <section class="status-card" aria-live="polite"><span id="status-indicator" class="indicator"></span><div><h2 id="status-label">Starting…</h2><p id="status-message">Starting your local call server…</p></div></section>
     <section>
-      <h2>Bring everyone together</h2>
-      <p>Your friends join in their browsers. You only need to install the host on this computer.</p>
-      <label for="room">Room name</label><input id="room" value="friends" maxlength="64" pattern="[a-zA-Z0-9_-]{1,64}" autocomplete="off" spellcheck="false">
-      <button id="open-call" class="primary" disabled>Open my call in browser</button>
+      <h2>Start a room</h2>
+      <p>Open the room in your browser to check your devices and join. Guests only need a browser.</p>
+      <form id="room-form">
+        <label for="room">Room name</label>
+        <div class="room-row">
+          <input id="room" required maxlength="80" pattern="[a-zA-Z0-9_\-]{1,80}" aria-describedby="room-hint" autocomplete="off" spellcheck="false">
+          <button id="new-room" type="button">New room</button>
+        </div>
+        <p id="room-hint" class="small">Use 1–80 letters, numbers, hyphens or underscores. Room names are case-insensitive.</p>
+        <div class="launch">
+          <button id="open-call" type="submit" class="primary" disabled>Open my call in browser</button>
+          <button id="copy-local" type="button" disabled>Copy local link</button>
+        </div>
+        <p class="small">For Chrome or another browser on this computer, paste the local link into its address bar.</p>
+        <input id="manual-link" aria-label="Link to copy" readonly hidden>
+      </form>
       <h3>Invite people on your network</h3>
+      <p id="feedback" role="status"></p>
       <div id="lan-links"><p class="muted">Network links will appear when the server is ready.</p></div>
       <p class="small">Everyone needs to be on the same local network, or a network that can reach this computer. Choose your Wi-Fi or Ethernet address if several appear. Keep this window open during the call.</p>
     </section>
@@ -27,7 +40,7 @@
       <p>Export a public guest certificate, share it with your guest, and check its SHA-256 fingerprint:</p>
       <code id="certificate-fingerprint" class="fingerprint">Available when the server is ready.</code>
       <p>On Windows, open the .cer file, select Install Certificate → Current User, then place it in Trusted Root Certification Authorities. On macOS, import it into Keychain Access and set its trust to Always Trust. On Linux, use your browser or operating system's certificate authority settings. Restart the guest browser after importing.</p>
-      <p>The export contains only the public certificate. Private keys stay on this computer. The browser call page includes setup instructions for phones.</p>
+      <p>The export contains only the public certificate. Private keys stay on this computer. The browser call page includes a connection test.</p>
       <button id="certificate">Export guest certificate</button>
     </details>
     <details>
@@ -36,7 +49,6 @@
       <p class="small">Changing ports restarts the server and disconnects active calls. Allow KingRT through your firewall on a trusted local network.</p>
       <div class="actions"><button id="start">Start / apply settings</button><button id="stop">Stop server</button></div>
     </details>
-    <p id="feedback" role="status"></p>
     <footer><span>A small server for a room of up to 10 people.</span><button id="quit" class="quiet">Quit KingRT</button></footer>
   </main>
 </body>

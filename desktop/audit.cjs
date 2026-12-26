@@ -7,6 +7,8 @@ const { spawnSync } = require('node:child_process');
 const { inspectRuntime } = require('./runtime.cjs');
 
 const root = path.resolve(__dirname, '..');
+const outputDir = path.resolve(root, process.env.KINGRT_AUDIT_DIR || 'dist');
+const reportDir = process.env.KINGRT_AUDIT_DIR ? outputDir : path.join(root, 'test-results');
 const sourceMetadata = JSON.parse(fs.readFileSync(path.join(root, 'package.json')));
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 function sourceFiles(directory) {
@@ -21,7 +23,8 @@ const expected = [
   ...['server', 'src', 'public', 'shared'].flatMap(sourceFiles).filter(file => !phpResourceSet.has(file)),
   ...['main.cjs', 'preload.cjs', 'dashboard.html', 'dashboard.css', 'dashboard.js', 'runtime.cjs', 'runtime/lock.json'].map(file => `desktop/${file}`),
   ...sourceFiles('desktop/assets'), 'codecs/wlvc.js', 'codecs/wlvc.wasm', 'codecs/wlvc-build.json',
-  'codecs/audio/king-audio.wasm', 'codecs/audio/king-audio-build.json', 'LICENSE',
+  'codecs/audio/king-audio.wasm', 'codecs/audio/king-audio-build.json',
+  'codecs/iibin/iibin.wasm', 'codecs/iibin/iibin-build.json', 'LICENSE',
 ];
 const git = fs.existsSync(path.join(root, '.kingrt', 'repository.git')) ? path.join(root, 'scripts', 'git') : 'git';
 const revision = spawnSync(git, ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' });
@@ -34,17 +37,18 @@ const source = {
   files: Object.fromEntries([...expected, ...phpResourceFiles, 'package.json'].sort().map(file => [file, digest(fs.readFileSync(path.join(root, file)))])),
 };
 const candidates = [
-  ['mac-arm64', 'dist/mac-arm64/KingRT.app/Contents/Resources/app.asar'],
-  ['mac-x64', 'dist/mac/KingRT.app/Contents/Resources/app.asar'],
-  ['windows-x64', 'dist/win-unpacked/resources/app.asar'],
-  ['windows-arm64', 'dist/win-arm64-unpacked/resources/app.asar'],
-  ['linux-x64', 'dist/linux-unpacked/resources/app.asar'],
-  ['linux-arm64', 'dist/linux-arm64-unpacked/resources/app.asar'],
+  ['mac-arm64', 'mac-arm64/KingRT.app/Contents/Resources/app.asar'],
+  ['mac-x64', 'mac/KingRT.app/Contents/Resources/app.asar'],
+  ['windows-x64', 'win-unpacked/resources/app.asar'],
+  ['windows-arm64', 'win-arm64-unpacked/resources/app.asar'],
+  ['linux-x64', 'linux-unpacked/resources/app.asar'],
+  ['linux-arm64', 'linux-arm64-unpacked/resources/app.asar'],
 ];
 const packages = [];
-for (const [platform, archive] of candidates) {
-  const absolute = path.join(root, archive);
+for (const [platform, file] of candidates) {
+  const absolute = path.join(outputDir, file);
   if (!fs.existsSync(absolute)) continue;
+  const archive = path.relative(root, absolute).split(path.sep).join('/');
   const files = asar.listPackage(absolute);
   const missing = expected.filter(file => !files.includes(`/${file}`));
   const changed = expected.filter(file => !missing.includes(file) && digest(asar.extractFile(absolute, file)) !== digest(fs.readFileSync(path.join(root, file))));
@@ -75,9 +79,9 @@ for (const [platform, archive] of candidates) {
   const valid = !missing.length && !changed.length && !changedMetadata.length && !forbidden.length && dependencies.every(item => item.included) && metadata.main === 'desktop/main.cjs' && signature?.verified !== false && runtime.valid;
   packages.push({ platform, archive, valid, inspectedFiles: expected.length, missing, changed, changedMetadata, forbidden, dependencies, runtime, entry: metadata.main, ...(signature ? { signature } : {}) });
 }
-if (!packages.length) throw new Error('No packaged applications found in dist/. Build an installer first.');
-const installers = fs.readdirSync(path.join(root, 'dist')).filter(file => /\.(exe|dmg|zip|AppImage|deb)$/.test(file)).map(file => {
-  const absolute = path.join(root, 'dist', file);
+if (!packages.length) throw new Error(`No packaged applications found in ${outputDir}. Build an installer first.`);
+const installers = fs.readdirSync(outputDir).filter(file => /\.(exe|dmg|zip|AppImage|deb)$/.test(file)).map(file => {
+  const absolute = path.join(outputDir, file);
   const bytes = fs.readFileSync(absolute);
   return { file, bytes: bytes.length, sha256: digest(bytes) };
 });
@@ -88,8 +92,8 @@ const proof = {
   installers,
   limits: 'Archive content verification does not prove installation, OS trust or runtime behavior on another operating system.',
 };
-fs.mkdirSync(path.join(root, 'test-results'), { recursive: true });
-fs.writeFileSync(path.join(root, 'test-results', 'packaging-source-snapshot.json'), JSON.stringify(source, null, 2) + '\n');
-fs.writeFileSync(path.join(root, 'test-results', 'packaging-proof.json'), JSON.stringify(proof, null, 2) + '\n');
+fs.mkdirSync(reportDir, { recursive: true });
+fs.writeFileSync(path.join(reportDir, 'packaging-source-snapshot.json'), JSON.stringify(source, null, 2) + '\n');
+fs.writeFileSync(path.join(reportDir, 'packaging-proof.json'), JSON.stringify(proof, null, 2) + '\n');
 console.log(JSON.stringify(proof, null, 2));
 if (packages.some(result => !result.valid)) process.exitCode = 1;

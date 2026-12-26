@@ -1,6 +1,6 @@
 // Original King media-security sessions over a caller-owned gossip transport.
 // AES/X25519/HKDF and KPMF framing remain in the restored session/core modules.
-import { IIBINDecoder, IIBINEncoder, MessageType } from '../kingrt/iibin.js';
+import { IIBINDecoder, IIBINEncoder, MessageType } from '../kingrt/iibin-wasm.js';
 import { MAX_FRAME_BYTES, mediaKind } from '../media-kinds.js';
 import { createMediaSecuritySession, decodeProtectedFrameEnvelope } from './session.js';
 
@@ -11,7 +11,6 @@ const retryDelays = [1000, 3000, 6000];
 const MAX_QUEUED_BYTES = 4 * 1024 * 1024;
 const MAX_REORDER = 12;
 const REORDER_MS = 50;
-const innerKeyDecoder = new TextDecoder('utf-8', { fatal: true });
 const keyIdentityFields = ['contract_name', 'contract_version', 'device_id', 'epoch', 'sender_key_id', 'kex_suite', 'media_suite', 'kex_transcript_hash', 'participant_set_hash', 'rekey_reason'];
 
 function rememberSignal(cache, sender, identity, value = true) {
@@ -55,50 +54,15 @@ function validateInner(value, ownId) {
   return track;
 }
 
-// Only the flat, nine-field original-IIBIN message is admitted before calling
-// its unchanged generic decoder. Nested arrays/objects and unsafe object keys
-// can never reach that decoder through this adapter.
+// C/WASM validates the wire in one pass. Inner frames admit one flat object
+// with nine fields, no identifier or metadata, and no nested values.
 function decodeInner(buffer) {
-  if (!(buffer instanceof ArrayBuffer) || buffer.byteLength < 20 || buffer.byteLength > MAX_FRAME_BYTES) throw failure('invalid_authenticated_frame');
-  const view = new DataView(buffer), data = new Uint8Array(buffer);
-  let at = 0;
-  const need = count => { if (count < 0 || at + count > data.length) throw failure('invalid_authenticated_frame'); };
-  const u8 = () => { need(1); return data[at++]; };
-  const u32 = () => { need(4); const value = view.getUint32(at, true); at += 4; return value; };
-  const skip = count => { need(count); at += count; };
-  if (u8() !== 73 || u8() !== 73 || u8() !== 66 || u8() !== 1) throw failure('invalid_authenticated_frame');
-  const type = u8();
-  if (!Object.values(messageTypes).includes(type) || u8() !== 0) throw failure('invalid_authenticated_frame');
-  skip(8);
-  if (u8() !== 11 || u32() !== innerFields.size) throw failure('invalid_authenticated_frame');
-  const seen = new Set();
-  for (let index = 0; index < innerFields.size; index += 1) {
-    const length = u32();
-    if (length < 1 || length > 16) throw failure('invalid_authenticated_frame');
-    need(length);
-    const key = innerKeyDecoder.decode(data.subarray(at, at + length));
-    at += length;
-    if (!innerFields.has(key) || seen.has(key)) throw failure('invalid_authenticated_frame');
-    seen.add(key);
-    const valueType = u8();
-    if (key === 'payload') {
-      if (valueType !== 9) throw failure('invalid_authenticated_frame');
-      const size = u32(); if (size < 1 || size > MAX_FRAME_BYTES) throw failure('invalid_authenticated_frame'); skip(size);
-    } else if (key === 'origin') {
-      if (valueType !== 8) throw failure('invalid_authenticated_frame');
-      const size = u32(); if (size < 1 || size > 15) throw failure('invalid_authenticated_frame'); skip(size);
-    } else if (key === 'key') {
-      if (valueType !== 1 || u8() > 1) throw failure('invalid_authenticated_frame');
-    } else {
-      const width = ({ 2: 1, 3: 2, 4: 4, 5: 8, 7: 8 })[valueType];
-      if (!width) throw failure('invalid_authenticated_frame');
-      skip(width);
-    }
-  }
-  if (u8() !== 0 || at !== data.length) throw failure('invalid_authenticated_frame');
-  const decoded = new IIBINDecoder(buffer).decode();
-  if (decoded.type !== messageTypes[trackFor(decoded.data.kind)]) throw failure('invalid_authenticated_frame');
-  return decoded.data;
+  try {
+    const decoded = new IIBINDecoder(buffer, { maxBytes: MAX_FRAME_BYTES, maxDepth: 1, maxNodes: 10 }).decode();
+    if (decoded.id !== undefined || decoded.metadata !== undefined || !decoded.data || Array.isArray(decoded.data)
+        || decoded.type !== messageTypes[trackFor(decoded.data.kind)]) throw failure('invalid_authenticated_frame');
+    return decoded.data;
+  } catch { throw failure('invalid_authenticated_frame'); }
 }
 
 export class KingGossipSecurity {
@@ -367,8 +331,7 @@ export class KingGossipSecurity {
     const session = this.session;
     const operation = this.encryptTail.then(async () => {
       this.assertCurrent(generation, revision);
-      // Original encode() returns an independent slice. Its scratch buffer can
-      // be reused without changing or retaining an in-flight frame's bytes.
+      // WASM returns an independent slice before reusing its fixed heap.
       const data = this.innerEncoder.encode({ type: messageTypes[track], timestamp: inner.timestamp || 1, data: inner });
       if (data.byteLength > MAX_FRAME_BYTES) throw failure('security_frame_too_large');
       const protectedFrame = await session.protectFrame({ data, runtimePath: 'wlvc_sfu', codecId: codecForKind(inner.kind), trackKind: track === 'audio' || track === 'video' ? track : 'data', frameKind: track === 'video' ? (inner.key ? 'keyframe' : 'delta') : track === 'audio' ? 'audio' : 'control', trackId: track, timestamp: inner.timestamp, binaryOnly: true });

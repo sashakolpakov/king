@@ -1,4 +1,5 @@
 import { MeshClient, summarizeDescription } from './mesh.js';
+import { peerIceServers } from '../shared/ice.js';
 
 const $ = id => document.getElementById(id);
 const mesh = new MeshClient();
@@ -36,7 +37,7 @@ function sanitized(value, key = '') {
 
 function localGatherCheck(signal, iceServers) {
   return new Promise(resolve => {
-    const pc = new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle' });
+    const pc = new RTCPeerConnection({ iceServers: peerIceServers(iceServers), bundlePolicy: 'max-bundle' });
     const result = { state: 'starting', generated: 0, gatheringEnded: false, timedOut: false, kinds: {}, families: {}, transports: {}, errors: [], description: null };
     let finished = false, timeout;
     const finish = (state, error) => {

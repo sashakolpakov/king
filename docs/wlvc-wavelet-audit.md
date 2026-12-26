@@ -14,12 +14,20 @@ node scripts/audit-wavelets.mjs
 node --test test/wavelet-audit.test.mjs
 ```
 
-The native check compiles the original C++ files using `CXX`, or `clang++` by
+The native check compiles the C++ Haar and quantizer files using `CXX`, or `clang++` by
 default. Its temporary executable is removed after each run. The report is
-`test-results/wavelet-audit.json` (schema 2). It checks every preserved native
-source and both shipped outputs against `codecs/wlvc-build.json`, and the shipped
-WASM against its original upstream hash. No native source or shipped WASM is
-modified.
+`test-results/wavelet-audit.json` (schema 3). It checks every native source and
+both shipped outputs against `codecs/wlvc-build.json`. It also reverses the
+recorded encoder patch in a temporary copy and verifies every restored source
+against the upstream hashes in `codecs/wlvc-provenance.json`. The shipped WASM
+includes that patch, so `wasmMatchesOriginal` is false; source provenance and
+generated-output checks must still pass. The audit does not modify shipped files.
+
+The encoder patch fixes temporal drift by reconstructing its prediction
+reference from transmitted coefficients, as the decoder does. It preserves the
+Haar transform and quantizer measured below. Native and shipped-WASM tests
+check brightness/chroma ramps across short and long delta chains, and verify
+that failed encodes do not advance prediction state.
 
 ## Native transform
 

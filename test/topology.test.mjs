@@ -1,6 +1,81 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildTopology, edgeKey, isConnected } from '../shared/topology.mjs';
+import { MeshClient } from '../src/mesh.js';
+
+function supervisedClient(t, id, ids) {
+  const mesh = new MeshClient();
+  Object.assign(mesh, { id, room: 'room', callId: 'call', wantConnected: true });
+  t.after(() => mesh.leave());
+  mesh.setupGossip();
+  mesh.handleMessage({ type: 'room/snapshot', room_id: 'room', participants: ids.map(id => ({ user: { id } })) });
+  mesh.ensureLink = () => {}; // No WebRTC in this in-memory transport.
+  return mesh;
+}
+
+function topologyHint(id, neighbors, epoch, ttl) {
+  return { type: 'call/gossip-topology', payload: {
+    type: 'topology_hint', lane: 'ops', room_id: 'room', call_id: 'call', peer_id: id, topology_epoch: epoch, ttl,
+    neighbors: [...neighbors].map(peer_id => ({ peer_id, transport: 'rtc_datachannel', codec: 'iibin', link_generation: String(epoch) })),
+  } };
+}
+
+test('only a solo roster accepts a zero-hop PHP hint and clears the previous assignment', t => {
+  const mesh = supervisedClient(t, '1', ['1']);
+  mesh.handleMessage(topologyHint('1', [], 1, 0));
+  assert.equal(mesh.gossipTtl, 0);
+  mesh.handleMessage({ type: 'room/snapshot', room_id: 'room', participants: [{ user: { id: '1' } }, { user: { id: '2' } }] });
+  mesh.handleMessage(topologyHint('1', ['2'], 2, 2));
+  for (const ttl of [undefined, -1, 0, 1.5, 10]) {
+    assert.throws(() => mesh.handleMessage(topologyHint('1', [], 10, ttl)), /TTL/);
+    assert.equal(mesh.epoch, 2);
+    assert.equal(mesh.gossipTtl, 2);
+    assert.ok(mesh.neighbors.has('2'));
+  }
+  mesh.handleMessage({ type: 'room/snapshot', room_id: 'room', participants: [{ user: { id: '1' } }] });
+  mesh.handleMessage(topologyHint('1', [], 3, 0));
+  assert.equal(mesh.epoch, 3);
+  assert.equal(mesh.gossipTtl, 0);
+  assert.equal(mesh.neighbors.size, 0);
+  assert.equal(mesh.linkGenerations.size, 0);
+});
+
+test('ten clients deliver each control frame once before and after repair to a nine-hop path', async t => {
+  const ids = Array.from({ length: 10 }, (_, index) => String(index + 1));
+  const failedEdges = new Set();
+  for (let a = 0; a < ids.length; a++) for (let b = a + 2; b < ids.length; b++) failedEdges.add(edgeKey(ids[a], ids[b]));
+  const normal = buildTopology(ids, { targetDegree: 3, preferredChordDistance: 5 });
+  const repaired = buildTopology(ids, { failedEdges, targetDegree: 3, preferredChordDistance: 5 });
+  const clients = new Map(), queue = [], received = new Map();
+  for (const id of ids) {
+    const mesh = supervisedClient(t, id, ids);
+    clients.set(id, mesh);
+    mesh.sendGossipTo = (to, message) => {
+      queue.push({ from: id, to, buffer: mesh.packetEncoder.encode(message) });
+      return true;
+    };
+    mesh.consumeFrame = frame => received.get(id).push(frame.origin);
+  }
+  for (const [epoch, graph] of [[1, normal], [2, repaired]]) {
+    for (const [id, mesh] of clients) {
+      received.set(id, []);
+      mesh.handleMessage(topologyHint(id, graph.get(id), epoch, 9));
+      if (epoch === 2) mesh.handleMessage(topologyHint(id, normal.get(id), 1, 9)); // Delayed old assignment.
+    }
+    for (const mesh of clients.values()) assert.equal(await mesh.publishControl({ target_user_id: 1 }), true);
+    // Depth-first delivery deliberately lets long routes beat shorter ones.
+    let transmissions = 0;
+    while (queue.length) {
+      // At most one copy per directed edge per origin, even when routes reconverge.
+      assert.ok(++transmissions <= ids.length * ids.length * 4);
+      const { from, to, buffer } = queue.pop();
+      assert.ok(graph.get(from).has(to), 'every transmission follows a current edge');
+      clients.get(to).receivePacket(from, buffer);
+    }
+    if (epoch === 2) assert.equal(transmissions, 90, 'the repaired path needs nine sends per origin');
+    for (const id of ids) assert.deepEqual(received.get(id).sort(), ids.filter(other => other !== id).sort());
+  }
+});
 
 function verify(graph, exclusions = new Set()) {
   for (const [id, neighbors] of graph) {

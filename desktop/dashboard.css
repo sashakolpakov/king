@@ -1,4 +1,4 @@
-:root { color-scheme: dark; font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #e7f0f5; background: #0b121b; }
+:root { color-scheme: dark; font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #f8f7fc; background: #121219; }
 * { box-sizing: border-box; }
 body { margin: 0; }
 main { max-width: 800px; padding: 32px; margin: auto; }
@@ -8,35 +8,43 @@ h1, h2, h3, p { margin: 0; }
 h1 { font-size: 28px; letter-spacing: -.8px; }
 h2 { font-size: 18px; margin-bottom: 6px; }
 h3 { font-size: 15px; margin: 24px 0 12px; }
-p { color: #a9bdca; margin-bottom: 12px; }
+p { color: #b7b6c8; margin-bottom: 12px; }
 .eyebrow { font-size: 10px; font-weight: 700; letter-spacing: 1.6px; color: #70dfcc; margin: 0; }
-.status-card { padding: 18px; background: #13232d; border: 1px solid #25424d; border-radius: 12px; display: flex; gap: 14px; margin-bottom: 28px; }
+.status-card { padding: 18px; background: #1c1c27; border: 1px solid #363643; border-radius: 12px; display: flex; gap: 14px; margin-bottom: 28px; }
 .status-card p { margin: 0; }
 .indicator { width: 10px; height: 10px; border-radius: 50%; background: #e4ba69; margin-top: 9px; flex: none; }
 .indicator.running { background: #70dfcc; box-shadow: 0 0 14px #70dfcc44; }
 .indicator.error { background: #fc8798; }
-label { display: block; color: #c7d6e1; margin: 16px 0 6px; font-size: 13px; }
-input { display: block; background: #121f2b; border: 1px solid #354b5b; color: #e7f0f5; border-radius: 8px; font: inherit; padding: 10px 12px; width: 100%; }
-button { border: 1px solid #395361; border-radius: 8px; background: #20323f; color: #e7f0f5; padding: 10px 16px; font: inherit; font-weight: 600; cursor: pointer; }
-button:hover { background: #2b4353; }
+label { display: block; color: #d3d2e3; margin: 16px 0 6px; font-size: 13px; }
+input { display: block; background: #1c1c27; border: 1px solid #414154; color: #f8f7fc; border-radius: 8px; font: inherit; padding: 10px 12px; width: 100%; }
+button { border: 1px solid #414154; border-radius: 8px; background: #292935; color: #f8f7fc; padding: 10px 16px; font: inherit; font-weight: 600; cursor: pointer; }
+button:hover { background: #35354a; }
 button:disabled { opacity: .5; cursor: default; }
-button.primary { display: block; width: 100%; background: #70dfcc; color: #092620; border: 0; margin-top: 14px; }
-button.primary:hover { background: #92ecdd; }
+button.primary { display: block; flex: 1; background: #c0adff; color: #211836; border: 0; }
+button.primary:hover { background: #d2c3ff; }
 button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid #70dfcc; outline-offset: 3px; }
-.link-row { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; }
-.link-row code { background: #121f2b; border: 1px solid #283c49; padding: 12px; border-radius: 8px; flex: 1; overflow-wrap: anywhere; font-size: 12px; }
+.room-row, .link-row { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; }
+.room-row input { min-width: 0; }
+.room-row input:invalid { border-color: #fc8798; }
+.room-row button { flex: none; }
+.link-row code { background: #1c1c27; border: 1px solid #363643; padding: 12px; border-radius: 8px; flex: 1; overflow-wrap: anywhere; font-size: 12px; }
 .link-row button { flex: none; }
 .small { font-size: 12px; margin-top: 10px; }
 .muted { color: #829baa; }
-.fingerprint { display: block; font-size: 11px; overflow-wrap: anywhere; color: #c7d6e1; background: #121f2b; padding: 10px; border-radius: 6px; }
-details { border-top: 1px solid #243744; padding: 16px 0; }
-summary { cursor: pointer; color: #c7d6e1; font-weight: 600; }
+.fingerprint { display: block; font-size: 11px; overflow-wrap: anywhere; color: #d3d2e3; background: #1c1c27; padding: 10px; border-radius: 6px; }
+details { border-top: 1px solid #363643; padding: 16px 0; }
+summary { cursor: pointer; color: #d3d2e3; font-weight: 600; }
 details p { margin-top: 12px; }
 .port-row { display: flex; gap: 16px; }
 .port-row label { flex: 1; }
 .port-row input { margin-top: 6px; }
 .actions { display: flex; gap: 10px; }
-#feedback { min-height: 24px; font-size: 13px; color: #70dfcc; margin-top: 8px; }
+#feedback { font-size: 13px; color: #70dfcc; margin-top: 8px; }
 #feedback.error { color: #fc8798; }
-footer { display: flex; justify-content: space-between; align-items: center; color: #829baa; font-size: 11px; border-top: 1px solid #243744; padding-top: 16px; gap: 12px; }
+footer { display: flex; justify-content: space-between; align-items: center; color: #829baa; font-size: 11px; border-top: 1px solid #363643; padding-top: 16px; gap: 12px; }
 button.quiet { background: transparent; font-size: 12px; padding: 6px 10px; }
+
+[hidden], #feedback:empty { display: none }
+.launch { display: flex; gap: 10px; margin-top: 14px }
+.launch button { min-height: 46px }
+#manual-link { margin-top: 8px }

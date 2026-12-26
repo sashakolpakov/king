@@ -442,3 +442,118 @@ test('transport sampling bounds getStats overlap and ignores a retired media ses
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(mesh.latestTransportStats.links[0].rttMs, 40); assert.equal(secondMedia.networkRttMs, 40);
 });
+
+class LocalTrack extends EventTarget {
+  constructor(kind) { super(); this.kind = kind; this.enabled = true; this.readyState = 'live'; }
+  stop() { this.readyState = 'ended'; }
+  unplug() { this.stop(); this.dispatchEvent(new Event('ended')); }
+}
+class LocalStream {
+  constructor(tracks = []) { this.tracks = new Set(tracks); }
+  getTracks() { return [...this.tracks]; }
+  getVideoTracks() { return this.getTracks().filter(track => track.kind === 'video'); }
+  getAudioTracks() { return this.getTracks().filter(track => track.kind === 'audio'); }
+  addTrack(track) { this.tracks.add(track); }
+  removeTrack(track) { this.tracks.delete(track); }
+}
+
+async function deviceFixture(t, getUserMedia, play = async () => {}) {
+  const stream = new LocalStream(), document = new EventTarget(), presence = [];
+  document.createElement = tag => tag === 'video' ? { play, pause() {}, readyState: 2 } :
+    { getContext: () => ({ drawImage() {}, getImageData: () => ({ data: new Uint8ClampedArray(320 * 192 * 4) }) }) };
+  const globals = { location: new URL('https://localhost/'), MediaStream: LocalStream, document, navigator: { mediaDevices: { getUserMedia } } };
+  const previous = Object.getOwnPropertyDescriptors(globalThis);
+  const mesh = new MeshClient();
+  t.after(async () => {
+    await mesh.leave();
+    for (const key of Object.keys(globals)) {
+      if (previous[key]) Object.defineProperty(globalThis, key, previous[key]);
+      else delete globalThis[key];
+    }
+  });
+  for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, value });
+  const node = () => ({ connect(target) { this.target = target; }, disconnect() { this.target = null; } });
+  t.mock.method(MediaRuntime.prototype, 'startAudio', async function () {
+    this.captureNode = node();
+    this.audioContext = { createMediaStreamSource: node, createAnalyser: node, close() {} };
+  });
+  mesh.bootstrapSession = async () => {};
+  mesh.connect = () => { clearTimeout(mesh.joinTimeout); mesh.initialJoin.resolve(); mesh.initialJoin = null; };
+  mesh.publish = ({ kind, payload }) => {
+    if (kind === KIND.PRESENCE) presence.push(JSON.parse(new TextDecoder().decode(payload)));
+    return true;
+  };
+  await mesh.join({ stream });
+  return { mesh, stream, presence };
+}
+
+test('listen-only participants can enable each device independently and recover from unplugging', async t => {
+  const requests = [];
+  const { mesh, stream, presence } = await deviceFixture(t, async constraints => {
+    requests.push(constraints);
+    if (requests.length === 2) throw new DOMException('Permission denied', 'NotAllowedError');
+    return new LocalStream([new LocalTrack(constraints.audio ? 'audio' : 'video')]);
+  });
+  const media = mesh.media, ended = [], keys = [];
+  mesh.addEventListener('device-ended', ({ detail }) => ended.push(detail.kind));
+  media.codecs.createVideoEncoder = async () => ({
+    encode(data, { key }) { keys.push(key); return { key, payload: new Uint8Array(8) }; }, close() {},
+  });
+  assert.equal(requests.length, 0);
+  assert.equal(await mesh.enableDevice('audio'), stream);
+  assert.equal(requests[0].video, false);
+  assert.equal(media.audioSource.target.target, media.captureNode);
+  const microphone = stream.getAudioTracks()[0];
+  mesh.setMicrophone(false);
+  assert.equal(microphone.enabled, false);
+  await mesh.enableDevice('audio');
+  assert.equal(microphone.enabled, true);
+  assert.equal(requests.length, 1);
+  await assert.rejects(mesh.enableDevice('video'), /Allow camera access/);
+  assert.deepEqual(presence.at(-1), { microphone: true, camera: false });
+  assert.equal(await mesh.enableDevice('video'), stream);
+  assert.equal(requests[2].audio, false);
+  assert.deepEqual(presence.at(-1), { microphone: true, camera: true });
+  await media.captureVideo();
+  assert.deepEqual(keys, [true]);
+  microphone.unplug();
+  assert.deepEqual(ended, ['audio']);
+  assert.equal(stream.getAudioTracks().length, 0);
+  assert.deepEqual(presence.at(-1), { microphone: false, camera: true });
+  await mesh.enableDevice('audio');
+  const replacement = stream.getAudioTracks()[0], camera = stream.getVideoTracks()[0];
+  assert.notEqual(microphone, replacement);
+  assert.equal(mesh.media, media);
+  await mesh.leave();
+  assert.equal(camera.readyState, 'ended');
+  assert.equal(replacement.readyState, 'ended');
+  assert.equal(stream.getTracks().length, 0);
+});
+
+test('a permission grant after leaving cannot restart capture or publish presence', async t => {
+  const grant = Promise.withResolvers(), track = new LocalTrack('audio');
+  const { mesh, stream, presence } = await deviceFixture(t, () => grant.promise);
+  const request = mesh.enableDevice('audio');
+  await assert.rejects(mesh.enableDevice('audio'), /Waiting for microphone/);
+  await mesh.leave();
+  grant.resolve(new LocalStream([track]));
+  await assert.rejects(request, { name: 'AbortError' });
+  assert.equal(track.readyState, 'ended');
+  assert.equal(stream.getTracks().length, 0);
+  assert.equal(presence.length, 0);
+});
+
+test('leaving during camera initialization immediately releases the pending track', async t => {
+  const ready = Promise.withResolvers(), started = Promise.withResolvers(), track = new LocalTrack('video');
+  const { mesh, stream, presence } = await deviceFixture(t, async () => new LocalStream([track]), () => {
+    started.resolve(); return ready.promise;
+  });
+  const request = mesh.enableDevice('video');
+  await started.promise;
+  await mesh.leave();
+  assert.equal(track.readyState, 'ended');
+  ready.resolve();
+  await assert.rejects(request, { name: 'AbortError' });
+  assert.equal(stream.getTracks().length, 0);
+  assert.equal(presence.length, 0);
+});

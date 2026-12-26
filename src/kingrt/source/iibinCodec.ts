@@ -1,4 +1,4 @@
-import { IIBINDecoder, IIBINEncoder, MessageType } from '../../../../../../packages/iibin/dist/index.js'
+import { IIBINDecoder, IIBINEncoder, MessageType } from '../iibin-wasm.js'
 import type { GossipFrameMessage } from './gossipController'
 
 export const GOSSIP_IIBIN_ENVELOPE_CONTRACT = 'king-video-chat-gossipmesh-iibin-media-envelope'

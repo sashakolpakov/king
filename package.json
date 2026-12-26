@@ -25,6 +25,7 @@
     "desktop": "electron desktop/main.cjs",
     "dist": "node desktop/build.cjs",
     "build:audio": "node scripts/build-king-audio.mjs",
+    "build:iibin": "node scripts/build-iibin.mjs && bun scripts/build-kingrt-protocol.mjs",
     "audit:audio": "node scripts/audit-king-audio.mjs",
     "audit:wavelets": "node scripts/audit-wavelets.mjs",
     "test:audio": "node scripts/test.mjs audio",

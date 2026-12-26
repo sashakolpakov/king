@@ -1,5 +1,5 @@
 import { GOSSIP_IIBIN_CODEC } from './kingrt/gossip.js';
-import { IIBINDecoder, IIBINEncoder } from './kingrt/iibin.js';
+import { IIBINDecoder, IIBINEncoder, validateNativeIibin, equalIibinBytes } from './kingrt/iibin-wasm.js';
 import { KIND, MAX_FRAME_BYTES, mediaKind } from './media-kinds.js';
 
 // Original KingRT IIBIN VIDEO_MESSAGE framing, with bounded binary chunks.
@@ -11,58 +11,10 @@ export const DEFAULT_TTL = 6;
 // Ten supervised peers can temporarily form a path after link failures.
 export const MAX_TTL = 9;
 export const isPeerId = value => typeof value === 'string' && /^[1-9][0-9]{0,14}$/.test(value) && Number.isSafeInteger(Number(value));
-const strictUtf8 = new TextDecoder('utf-8', { fatal: true });
-
-// Guard the unchanged upstream generic decoder before it can recurse or allocate
-// from untrusted lengths. The parser still comes from KingRT, not a replacement.
+// The native parser bounds lengths, nodes and depth, validates UTF-8 and keys,
+// and rejects trailing bytes before any JavaScript objects are materialized.
 export function validateIibin(buffer) {
-  if (!(buffer instanceof ArrayBuffer) || buffer.byteLength < 16 || buffer.byteLength > MAX_PACKET_BYTES) return false;
-  const view = new DataView(buffer), bytes = new Uint8Array(buffer);
-  let at = 0, remaining = 2048;
-  const need = count => { if (count < 0 || at + count > bytes.length) throw Error('truncated_iibin'); };
-  const u8 = () => { need(1); return bytes[at++]; };
-  const u32 = () => { need(4); const n = view.getUint32(at, true); at += 4; return n; };
-  const skip = count => { need(count); at += count; };
-  const string = key => {
-    const count = u32(); need(count);
-    if (key && count > 128) throw Error('oversize_iibin_key');
-    const text = strictUtf8.decode(bytes.subarray(at, at + count)); at += count;
-    if (key && ['__proto__', 'prototype', 'constructor'].includes(text)) throw Error('unsafe_iibin_key');
-    return text;
-  };
-  const value = depth => {
-    if (depth > 12 || --remaining < 0) throw Error('complex_iibin');
-    switch (u8()) {
-      case 0: return;
-      case 1: if (u8() > 1) throw Error('invalid_boolean'); return;
-      case 2: skip(1); return;
-      case 3: skip(2); return;
-      case 4: skip(4); return;
-      case 5: case 7: case 12:
-        need(8); if (!Number.isFinite(view.getFloat64(at, true))) throw Error('nonfinite_iibin'); skip(8); return;
-      case 8: string(false); return;
-      case 9: skip(u32()); return;
-      case 10: case 11: {
-        const object = bytes[at - 1] === 11, count = u32();
-        if (count > (object ? 64 : 128)) throw Error('complex_iibin');
-        const keys = new Set();
-        for (let index = 0; index < count; index++) {
-          if (object) { const key = string(true); if (keys.has(key)) throw Error('duplicate_iibin_key'); keys.add(key); }
-          value(depth + 1);
-        }
-        return;
-      }
-      default: throw Error('unknown_iibin_value');
-    }
-  };
-  try {
-    if (u8() !== 73 || u8() !== 73 || u8() !== 66 || u8() !== 1 || u8() !== 5) return false;
-    const id = u8(); if (id > 1) return false; if (id) string(false);
-    need(8); if (!Number.isFinite(view.getFloat64(at, true))) return false; skip(8);
-    value(0);
-    if (u8() !== 1) return false; value(0);
-    return at === bytes.length;
-  } catch { return false; }
+  return validateNativeIibin(buffer, { maxBytes: MAX_PACKET_BYTES });
 }
 
 export function encodeGossipMessage(message) {
@@ -71,14 +23,17 @@ export function encodeGossipMessage(message) {
   return buffer;
 }
 export function decodeGossipMessage(buffer) {
-  if (!validateIibin(buffer)) return null;
-  try { return GOSSIP_IIBIN_CODEC.decode(buffer); } catch { return null; }
+  try {
+    const decoded = new IIBINDecoder(buffer, { maxBytes: MAX_PACKET_BYTES }).decode();
+    const { metadata } = originalGossipEnvelope();
+    if (decoded.type !== 5 || decoded.metadata?.contract !== metadata.contract || decoded.metadata?.codec_id !== metadata.codec_id) return null;
+    return decoded.data;
+  } catch { return null; }
 }
 
 // Original forwarding sends identical bytes to several neighbors. Retain only
 // the last serialization, validate all fields/bytes, and return an owned copy.
-// The original IIBIN encoder creates every cache miss; its wrapper defines the
-// wire format and metadata used below.
+// Native C/WASM writes each cache miss using the original envelope contract.
 let originalEnvelope;
 function originalGossipEnvelope() {
   if (!originalEnvelope) {
@@ -91,7 +46,7 @@ function originalGossipEnvelope() {
 }
 
 export class GossipPacketEncoder {
-  constructor() { this.encoder = new IIBINEncoder(); }
+  constructor() { this.encoder = new IIBINEncoder({ maxBytes: MAX_PACKET_BYTES }); }
 
   encode(message) {
     const keys = Object.keys(message), payload = message.protected_frame_bytes, previous = this.previous;
@@ -102,15 +57,12 @@ export class GossipPacketEncoder {
       const key = keys[index];
       if (key !== previous.keys[index] || key !== 'protected_frame_bytes' && message[key] !== previous.values[index]) { matches = false; break; }
     }
-    if (matches) for (let index = 0; index < payload.length; index++) {
-      if (payload[index] !== previous.payload[index]) { matches = false; break; }
-    }
+    if (matches) matches = equalIibinBytes(payload, previous.payload);
     if (matches) {
       this.hits = (this.hits || 0) + 1; return previous.buffer.slice(0);
     }
     const { type, metadata } = originalGossipEnvelope();
-    // Original IIBINEncoder.encode() resets its position and returns an owned
-    // slice. Only its private scratch allocation is retained between packets.
+    // The native encoder returns an owned slice before its fixed heap is reused.
     const buffer = this.encoder.encode({ type, id: String(message?.frame_id || message?.frameId || message?.route_id || ''),
       timestamp: Number(message?.timestamp || Date.now()), data: message, metadata });
     if (buffer.byteLength > MAX_PACKET_BYTES) throw new RangeError('IIBIN packet exceeds limits');
@@ -118,7 +70,7 @@ export class GossipPacketEncoder {
     this.previous = cacheable ? { keys, values: keys.map(key => message[key]), payload: payload.slice(), buffer } : null;
     return cacheable ? buffer.slice(0) : buffer;
   }
-  clear() { this.previous = null; this.encoder = new IIBINEncoder(); }
+  clear() { this.previous = null; this.encoder = new IIBINEncoder({ maxBytes: MAX_PACKET_BYTES }); }
 }
 
 export function fragmentMessages({ origin, sequence, kind, payload, timestamp = 0, width = 0, height = 0, sampleRate = mediaKind(kind)?.sampleRate, key = false, ttl = DEFAULT_TTL }) {

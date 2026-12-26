@@ -1,111 +1,350 @@
+import { KIND } from './media-kinds.js';
 import { MeshClient } from './mesh.js';
+import { captureConstraints } from './media.js';
+import { newRoom, readRoom, roomName, roomLinks, isLoopback } from './rooms.js';
 
 const $ = id => document.getElementById(id);
 const mesh = new MeshClient();
-let stream = null, joined = false, joining = false, selfId, peers = [];
-let microphone = true, camera = true, toastTimer;
-let latestStats = {}, transportStats = null;
 const tiles = new Map();
 const MEDIA_GRACE_MS = 10000;
 const MEDIA_STALE_MS = 5000;
+let stream = null, joined = false, selfId, peers = [];
+let pending = null, toastTimer, startedAt;
+const devices = [$('microphone'), $('camera')];
 const params = new URLSearchParams(location.search);
-$('room').value = params.get('room')?.match(/^[a-zA-Z0-9_-]{1,80}$/)?.[0] || `room-${crypto.randomUUID().slice(0, 8)}`;
-try { $('name').value = localStorage.getItem('kingrt-name') || ''; } catch { /* storage optional */ }
+const invited = params.has('room');
+
+function updateSetupLink() {
+  const room = roomName($('room').value.trim());
+  $('setup-link').href = room ? '/setup.html?room=' + room : '/setup.html';
+}
+function setRoom(room) {
+  $('room').value = room;
+  $('join-error').textContent = '';
+  updateSetupLink();
+}
+$('new-room').onclick = () => {
+  setRoom(newRoom());
+  $('room').select();
+};
+$('room').oninput = () => {
+  $('join-error').textContent = '';
+  updateSetupLink();
+};
+$('room').addEventListener('paste', event => {
+  const text = event.clipboardData?.getData('text/plain')?.trim();
+  if (!text) return;
+  event.preventDefault();
+  try { setRoom(readRoom(text, location.origin)); }
+  catch (error) {
+    setRoom(text.slice(0, 2048));
+    $('join-error').textContent = error.message;
+  }
+});
+if (!invited) setRoom(newRoom());
+else {
+  try { setRoom(readRoom(location.href, location.origin)); }
+  catch (error) { $('join-error').textContent = error.message; }
+}
+try { $('name').value = localStorage.getItem('kingrt-name') || ''; } catch { /* Optional. */ }
 $('secure-notice').hidden = window.isSecureContext;
 
 function toast(message) {
-  $('toast').textContent = message; $('toast').hidden = false;
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').hidden = true, 4500);
+  $('toast').textContent = message;
+  $('toast').hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $('toast').hidden = true, 4500);
 }
 
-async function capture() {
-  if (stream) return stream;
-  microphone = $('microphone').checked; camera = $('camera').checked;
-  if (!microphone && !camera) return new MediaStream();
-  if (!navigator.mediaDevices?.getUserMedia) throw Error('Open the secure HTTPS address to use your camera and microphone.');
+let meterContext, meterFrame;
+function stopMeter() {
+  cancelAnimationFrame(meterFrame);
+  meterContext?.close().catch(() => {});
+  meterContext = null;
+  $('mic-check').hidden = true;
+}
+function startMeter(local) {
+  if (!local.getAudioTracks().length || meterContext || !window.AudioContext) return;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: microphone ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true } : false,
-      video: camera ? { width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 15 } } : false });
-  } catch (error) {
-    if (error.name === 'NotFoundError' && camera && microphone) {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      camera = false; $('camera').checked = false; toast('No camera found. You can join with audio.');
-    } else throw Error(error.name === 'NotAllowedError' ? 'Camera or microphone permission was declined. Allow access in your browser, or turn those devices off to listen.' : error.message);
+    meterContext = new AudioContext();
+    const analyser = meterContext.createAnalyser();
+    meterContext.createMediaStreamSource(local).connect(analyser);
+    const samples = new Float32Array(analyser.fftSize);
+    $('mic-check').hidden = false;
+    function measure() {
+      analyser.getFloatTimeDomainData(samples);
+      let energy = 0;
+      for (const value of samples) energy += value * value;
+      $('level').value = Math.min(1, Math.sqrt(energy / samples.length) * 6);
+      meterFrame = requestAnimationFrame(measure);
+    }
+    measure();
+  } catch { stopMeter(); }
+}
+
+function lockLobby(busy, progress = '') {
+  const disabled = busy || !window.isSecureContext;
+  for (const field of [...$('join-form').elements, ...devices, $('preview-button')]) field.disabled = disabled;
+  $('cancel').hidden = !busy;
+  $('cancel').disabled = false;
+  $('listen').hidden = busy;
+  $('join-progress').textContent = progress;
+}
+lockLobby(false);
+
+function clearPreview() {
+  stopMeter();
+  $('preview').srcObject = null;
+  $('preview').hidden = true;
+  $('preview').parentElement.classList.remove('active');
+  $('preview-label').textContent = 'Preview off';
+  $('preview-action').textContent = 'Check devices';
+}
+function releaseDevices() {
+  clearPreview();
+  stream?.getTracks().forEach(track => track.stop());
+  stream = null;
+}
+function showPreview() {
+  const video = stream.getVideoTracks().length > 0;
+  $('preview').srcObject = video ? stream : null;
+  $('preview').hidden = !video;
+  $('preview').parentElement.classList.add('active');
+  $('preview-label').textContent = video ? 'Preview only' : 'Mic check';
+  $('preview-action').textContent = 'Stop preview';
+  startMeter(stream);
+  for (const track of stream.getTracks()) {
+    track.addEventListener('ended', () => {
+      if (joined || pending || !stream?.getTracks().includes(track)) return;
+      releaseDevices();
+      $('join-error').textContent = 'A device was disconnected. Check your devices again.';
+    }, { once: true });
   }
-  $('preview').srcObject = stream;
-  $('preview-placeholder').hidden = stream.getVideoTracks().length > 0;
-  return stream;
+}
+for (const device of devices) device.onchange = () => {
+  releaseDevices();
+  $('join-error').textContent = '';
+};
+
+async function capture(request) {
+  if (stream?.getTracks().some(track => track.readyState === 'ended')) releaseDevices();
+  if (stream) return stream;
+  const [mic, camera] = devices.map(input => input.checked);
+  if (!mic && !camera) return new MediaStream();
+  if (!navigator.mediaDevices?.getUserMedia) throw Error('Device access is unavailable. You can still join as a listener.');
+  try {
+    return await navigator.mediaDevices.getUserMedia(captureConstraints(mic, camera));
+  } catch (error) {
+    if (request !== pending) throw error;
+    if (error.name === 'NotFoundError' && mic && camera) {
+      const local = await navigator.mediaDevices.getUserMedia(captureConstraints(true, false));
+      if (request === pending) {
+        $('camera').checked = false;
+        toast('Camera unavailable. Using your microphone only.');
+      }
+      return local;
+    }
+    if (error.name === 'NotAllowedError') throw Error('Device access was declined. Allow it in your browser or join as a listener.');
+    if (error.name === 'NotFoundError') throw Error('Device not found. Turn it off below the preview or join as a listener.');
+    if (error.name === 'NotReadableError') throw Error('Could not start a device. Close other apps using it or join as a listener.');
+    throw error;
+  }
 }
 
-$('preview-button').addEventListener('click', async () => {
-  $('preview-button').disabled = true;
-  try { await capture(); } catch (error) { $('join-error').textContent = error.message; }
-  finally { $('preview-button').disabled = false; }
-});
-
-for (const id of ['microphone', 'camera']) $(id).addEventListener('change', () => {
-  if (stream) { stream.getTracks().forEach(track => track.stop()); stream = null; $('preview').srcObject = null; $('preview-placeholder').hidden = false; }
-});
-
-$('join-form').addEventListener('submit', async event => {
-  event.preventDefault(); if (joining || joined) return;
-  joining = true; $('join').disabled = true; $('join-error').textContent = '';
+// Permission prompts may resolve after cancellation or a second join attempt.
+async function start(previewOnly) {
+  if (pending || joined) return;
+  const name = $('name').value.trim();
+  let room;
+  if (!previewOnly) {
+    if (!name) { $('join-error').textContent = 'Enter your name to join.'; $('name').focus(); return; }
+    try { room = readRoom($('room').value, location.origin); }
+    catch (error) { $('join-error').textContent = error.message; $('room').focus(); return; }
+    setRoom(room);
+  }
+  const request = pending = {};
+  $('join-error').textContent = '';
+  lockLobby(true, stream || !devices.some(input => input.checked) ? 'Joining room…' : 'Waiting for device access…');
   try {
-    const local = await capture();
-    // Set up audio while the join gesture is active, before signaling completes.
-    await mesh.join({ url: location.href,
-      room: $('room').value.trim(), name: $('name').value.trim(), stream: local });
+    const local = await capture(request);
+    if (pending !== request) { local.getTracks().forEach(track => track.stop()); return; }
+    stream = local;
+    if (previewOnly) {
+      if (!local.getTracks().length) throw Error('Choose a device below the preview first.');
+      showPreview();
+      return;
+    }
+    stopMeter();
+    $('join-progress').textContent = 'Joining room…';
+    await mesh.join({ url: location.href, room, name, stream: local });
+    if (pending !== request) return;
     joined = true;
-    microphone = $('microphone').checked; camera = $('camera').checked && local.getVideoTracks().length > 0;
-    mesh.setMicrophone(microphone); mesh.setCamera(camera);
-    $('local-video').srcObject = local;
-    $('local-name').textContent = `${$('name').value.trim()} · You`;
-    $('room-title').textContent = `# ${$('room').value.trim()}`;
-    $('lobby').hidden = true; $('call').hidden = false;
-    const url = new URL(location.href); url.searchParams.set('room', $('room').value.trim()); history.replaceState(null, '', url);
-    try { localStorage.setItem('kingrt-name', $('name').value.trim()); } catch { /* storage optional */ }
-    updateControls(); renderPeers();
-  } catch (error) { $('join-error').textContent = error.message; }
-  finally { joining = false; $('join').disabled = false; }
-});
+    startedAt = Date.now();
+    clearPreview();
+    $('local-video').srcObject = stream;
+    $('local-name').textContent = name + ' · You';
+    $('local-avatar').textContent = initials(name);
+    $('room-title').textContent = room;
+    $('room-title').title = room;
+    $('duration').textContent = '00:00';
+    document.title = room + ' · KingRT';
+    showCall(true);
+    $('room-title').focus();
+    const url = new URL(location.href);
+    url.searchParams.set('room', room);
+    try { history.replaceState(null, '', url); } catch { /* Embedded browsers can disallow this. */ }
+    try { localStorage.setItem('kingrt-name', name); } catch { /* Optional. */ }
+    updateControls();
+    renderPeers();
+  } catch (error) {
+    if (pending !== request) return;
+    releaseDevices();
+    if (joined) { await leave(error.message); return; }
+    $('join-error').textContent = error.name === 'AbortError' ? 'Connection timed out. Check the host and retry.'
+      : error.name === 'NotSupportedError' ? error.message + ' Try a current Chrome browser.'
+      : error.message;
+  } finally {
+    if (pending === request) { pending = null; lockLobby(false); }
+  }
+}
 
+$('preview-button').onclick = () => stream ? releaseDevices() : start(true);
+$('join-form').onsubmit = event => { event.preventDefault(); start(false); };
+$('listen').onclick = () => {
+  if (!$('join-form').reportValidity()) return;
+  releaseDevices();
+  for (const device of devices) device.checked = false;
+  $('join-form').requestSubmit();
+};
+$('cancel').onclick = async () => {
+  pending = null;
+  $('cancel').disabled = true;
+  releaseDevices();
+  await mesh.leave();
+  lockLobby(false);
+  $('join-error').textContent = '';
+};
+
+function showCall(active) {
+  for (const id of ['help', 'lobby', 'footer']) $(id).hidden = active;
+  $('live').hidden = $('call').hidden = !active;
+}
 function updateControls() {
-  $('toggle-mic').textContent = microphone ? 'Mic on' : 'Mic off';
+  const { microphone, camera } = mesh.media;
+  $('mic-label').textContent = microphone ? 'Mic on' : 'Mic off';
   $('toggle-mic').setAttribute('aria-pressed', String(microphone));
-  $('toggle-camera').textContent = camera ? 'Camera on' : 'Camera off';
+  $('camera-label').textContent = camera ? 'Camera on' : 'Camera off';
   $('toggle-camera').setAttribute('aria-pressed', String(camera));
   $('local-video').hidden = !camera;
   $('local-flags').textContent = microphone ? '' : 'Mic off';
 }
-$('toggle-mic').addEventListener('click', () => {
-  if (!microphone && !stream?.getAudioTracks().length) return toast('No microphone is connected. Leave and rejoin with a microphone to speak.');
-  microphone = !microphone; mesh.setMicrophone(microphone); updateControls();
-});
-$('toggle-camera').addEventListener('click', () => {
-  if (!stream?.getVideoTracks().length) return toast('No camera is connected. Leave and rejoin with a camera to enable video.');
-  camera = !camera; mesh.setCamera(camera); updateControls();
-});
-$('leave').addEventListener('click', async () => {
-  joined = false; await mesh.leave();
-  stream?.getTracks().forEach(track => track.stop()); stream = null;
-  $('preview').srcObject = null; $('local-video').srcObject = null; $('preview-placeholder').hidden = false;
-  peers = []; renderPeers(); $('lobby').hidden = false; $('call').hidden = true;
-  $('connection').textContent = 'Local mesh calls';
-});
-$('repair').addEventListener('click', () => { mesh.repair(); toast('Checking peer connections…'); });
-$('resume-audio').addEventListener('click', async () => { await mesh.resumeAudio?.(); $('resume-audio').hidden = true; renderRoomStatus(); });
-$('invite').addEventListener('click', async () => {
+async function toggleDevice(button, kind) {
+  if (!joined || button.disabled) return;
+  const session = mesh.session;
+  button.disabled = true;
   try {
-    const url = new URL(location.href);
-    if (['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
-      const config = await fetch('/api/config').then(r => r.json());
-      if (config.lanAddresses?.length && config.httpsPort) { url.protocol = 'https:'; url.hostname = config.lanAddresses[0]; url.port = config.httpsPort; }
-      else return toast('Open the host dashboard for a shareable local network link. Localhost links work only on this computer.');
+    if (kind === 'audio' && mesh.media.microphone) mesh.setMicrophone(false);
+    else if (kind === 'video' && mesh.media.camera) mesh.setCamera(false);
+    else {
+      const local = await mesh.enableDevice(kind);
+      if (session !== mesh.session || !joined) return;
+      if (kind === 'video') $('local-video').srcObject = local;
     }
-    await navigator.clipboard.writeText(url.toString()); toast('Room link copied.');
-  } catch { toast(`Invite link: ${location.href}`); }
+    updateControls();
+  } catch (error) {
+    if (joined && session === mesh.session && error.name !== 'AbortError') toast(error.message);
+  } finally {
+    if (session === mesh.session) button.disabled = false;
+  }
+}
+$('toggle-mic').onclick = event => toggleDevice(event.currentTarget, 'audio');
+$('toggle-camera').onclick = event => toggleDevice(event.currentTarget, 'video');
+mesh.addEventListener('device-ended', ({ detail }) => {
+  if (!joined) return;
+  updateControls();
+  toast((detail.kind === 'audio' ? 'Microphone' : 'Camera') + ' disconnected. Turn it on again to reconnect.');
+});
+$('resume-audio').onclick = async () => {
+  await mesh.resumeAudio();
+  $('resume-audio').hidden = mesh.media?.audioContext?.state !== 'suspended';
+  renderRoomStatus();
+};
+
+async function leave(reason = '') {
+  if (!joined) return;
+  joined = false;
+  $('leave').disabled = true;
+  const cleanup = mesh.leave();
+  releaseDevices();
+  $('local-video').srcObject = null;
+  $('invite-dialog').close();
+  $('mesh-dialog').close();
+  $('invite-url').value = '';
+  $('address').replaceChildren();
+  $('toast').hidden = $('resume-audio').hidden = true;
+  setChat(false);
+  $('messages').replaceChildren();
+  $('message').value = $('chat-status').textContent = '';
+  $('send').disabled = false;
+  try { await cleanup; }
+  finally {
+    peers = []; selfId = null; renderPeers();
+    showCall(false);
+    $('leave').disabled = $('toggle-mic').disabled = $('toggle-camera').disabled = false;
+    document.title = 'KingRT · Join a room';
+    $('join-error').textContent = reason;
+    $('join').focus();
+  }
+}
+$('leave').onclick = () => leave();
+window.addEventListener('pagehide', () => {
+  pending = null;
+  if (joined) leave();
+  else { releaseDevices(); mesh.leave(); lockLobby(false); }
 });
 
+function showAddress() {
+  const url = new URL($('address').value);
+  $('invite-url').value = url.href;
+  $('copy-status').textContent = '';
+  $('invite-hint').textContent = isLoopback(url.hostname)
+    ? 'This link works only in another browser or tab on this computer.'
+    : $('address').options.length > 1
+      ? 'Choose your Wi-Fi or Ethernet address. Guests need to reach this network and trust the host certificate.'
+      : 'Share this link only with people you want in the room. Anyone with the link can join.';
+}
+$('address').onchange = showAddress;
+$('invite').onclick = async () => {
+  const session = mesh.session;
+  let config;
+  if (isLoopback(location.hostname)) {
+    try { config = await fetch('/api/config', { signal: AbortSignal.timeout(3000) }).then(response => response.json()); }
+    catch { /* The same-computer URL remains usable. */ }
+  }
+  if (!joined || mesh.session !== session || $('invite-dialog').open) return;
+  const links = roomLinks(location, mesh.room, config);
+  $('address').replaceChildren(...links.map(link => new Option(link.label, link.url.href)));
+  $('address').hidden = $('address-label').hidden = links.length < 2;
+  $('invite-setup').href = $('setup-link').href;
+  showAddress();
+  $('invite-dialog').showModal();
+};
+$('invite-url').onclick = () => $('invite-url').select();
+$('copy-link').onclick = async () => {
+  const url = $('invite-url').value;
+  try {
+    await navigator.clipboard.writeText(url);
+    if ($('invite-url').value === url) $('copy-status').textContent = 'Room link copied.';
+  } catch {
+    if ($('invite-url').value !== url) return;
+    $('invite-url').select();
+    $('copy-status').textContent = 'The link is selected. Use your device’s Copy command.';
+  }
+};
+
+function initials(name) {
+  return name.trim().split(/\s+/).slice(0, 2).map(part => Array.from(part)[0]).join('').toUpperCase();
+}
 function renderPeers() {
   const remote = peers.filter(peer => peer.id !== selfId);
   const ids = new Set(remote.map(peer => peer.id));
@@ -130,12 +369,11 @@ function renderPeers() {
       element.append(placeholder, canvas, label, mute); $('tiles').append(element);
       tile = { element, placeholder, canvas, name, flags, mute, muted: false, frames: 0, seenAt: Date.now() }; tiles.set(peer.id, tile);
     }
-    tile.name.textContent = peer.name; tile.placeholder.textContent = peer.name;
+    tile.name.textContent = peer.name; tile.placeholder.textContent = initials(peer.name);
     tile.flags.textContent = tile.muted ? 'Muted for you' : peer.microphone === false ? 'Mic off' : '';
     tile.mute.setAttribute('aria-label', `${tile.muted ? 'Unmute' : 'Mute'} ${peer.name} for me`);
     if (peer.camera === false) tile.canvas.hidden = true;
   }
-  $('tiles').classList.toggle('many', remote.length >= 3);
   renderRoomStatus();
 }
 
@@ -145,6 +383,10 @@ function renderRoomStatus() {
   let message = remote.length ? count : 'The room is yours. Invite someone to join.';
   if (mesh.state === 'reconnecting') message = `${remote.length ? count + ' · ' : ''}Reconnecting to the host…`;
   else if (remote.length) {
+    if (mesh.connectivity === 'unreachable') {
+      $('room-status').textContent = `${count} · No peer connection is available. Try another network or retry the call.`;
+      return;
+    }
     const now = Date.now(), media = mesh.media;
     const audioPaused = media?.audioContext?.state === 'suspended';
     const missing = [];
@@ -187,7 +429,10 @@ function renderRoomStatus() {
 
 mesh.addEventListener('state', ({ detail }) => {
   if (detail.id) selfId = detail.id;
-  $('connection').textContent = { connected: 'Connected to room', connecting: 'Connecting…', reconnecting: 'Reconnecting…', disconnected: 'Disconnected', joined: 'In your room' }[detail.state] || detail.state;
+  if (detail.state === 'error' && joined) { leave(detail.message); return; }
+  $('connection').textContent = { connected: 'Connected', connecting: 'Connecting…', reconnecting: 'Reconnecting…',
+    disconnected: 'Disconnected', joined: 'In room' }[detail.state] || '';
+  $('connection').classList.toggle('online', detail.state === 'joined');
   renderRoomStatus();
 });
 mesh.addEventListener('peers', ({ detail }) => { peers = detail; renderPeers(); });
@@ -203,13 +448,38 @@ mesh.addEventListener('frame', ({ detail: { peerId, frame } }) => {
   } finally { frame.close(); }
 });
 mesh.addEventListener('stats', ({ detail }) => {
-  latestStats = detail; renderStats();
-  if (detail.audioSuspended) $('resume-audio').hidden = false;
+  if (!joined) return;
+  $('resume-audio').hidden = !detail.audioSuspended;
+  const elapsed = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+  const duration = [Math.floor(elapsed / 60), elapsed % 60].map(n => String(n).padStart(2, '0')).join(':');
+  if ($('duration').textContent !== duration) $('duration').textContent = duration;
+  if ($('mesh-dialog').open) renderStats();
   renderRoomStatus();
 });
+$('details').onclick = () => {
+  $('repair-status').textContent = '';
+  renderStats();
+  $('mesh-dialog').showModal();
+};
+$('repair').onclick = () => {
+  mesh.repair();
+  $('repair-status').textContent = 'Checking peer links and requesting fresh video…';
+};
 function renderStats() {
-  const detail = latestStats;
-  const links = transportStats?.links || [];
+  const detail = mesh.stats;
+  const open = id => mesh.links.get(id)?.channel?.readyState === 'open';
+  $('links').textContent = [...mesh.neighbors].filter(open).length + '/' + mesh.neighbors.size;
+  $('ttl').textContent = mesh.gossipTtl ?? '—';
+  $('forwarded').textContent = detail.forwarded.toLocaleString();
+  $('repair').disabled = !mesh.neighbors.size;
+  $('peer-list').replaceChildren(...peers.map(peer => {
+    const row = document.createElement('li'), status = document.createElement('span');
+    const recent = peer.lastSeen && Date.now() - peer.lastSeen < 7000;
+    status.textContent = mesh.neighbors.has(peer.id) ? (open(peer.id) ? 'Direct' : 'Connecting') : recent ? 'Via mesh' : 'Waiting';
+    row.append(peer.name, status);
+    return row;
+  }));
+  const links = mesh.latestTransportStats?.links || [];
   const rtt = links.map(link => link.rttMs).filter(Number.isFinite);
   const rate = key => {
     const values = links.map(link => link[key]).filter(Number.isFinite);
@@ -218,16 +488,69 @@ function renderStats() {
     return value >= 1_000_000 ? `${(value / 1_000_000).toFixed(1)} Mbps` : `${Math.round(value / 1000)} kbps`;
   };
   const up = rate('sendBitsPerSecond'), down = rate('receiveBitsPerSecond');
-  $('stats').textContent = `${detail.channels ?? 0}/${detail.neighbors ?? 0} neighbor links · ${detail.receivedVideo ?? 0} video frames · ${detail.receivedAudio ?? 0} audio blocks · ${detail.forwarded ?? 0} forwarded` +
-    (rtt.length ? ` · ${(Math.max(...rtt)).toFixed(1)} ms RTT` : '') + (up && down ? ` · ↑ ${up} ↓ ${down}` : '');
+  $('stats').textContent = mesh.peers.size
+    ? `${detail.receivedVideo} video frames · ${detail.receivedAudio} audio blocks` +
+      (rtt.length ? ` · ${Math.max(...rtt).toFixed(1)} ms RTT` : '') + (up && down ? ` · ↑ ${up} ↓ ${down}` : '')
+    : 'Peer links appear when another person joins.';
 }
-const transportTimer = setInterval(() => {
-  if (!joined) { transportStats = null; return; }
-  transportStats = mesh.latestTransportStats; renderStats();
-}, 5000);
 mesh.addEventListener('error', ({ detail }) => {
-  if (joined) toast(detail.message); else $('join-error').textContent = detail.message;
+  if (joined) toast(detail.message);
 });
-window.addEventListener('pagehide', () => { clearInterval(transportTimer); mesh.leave(); stream?.getTracks().forEach(track => track.stop()); });
-// Exposes runtime observations for the real-browser acceptance harness.
+
+// Runtime observations for the real-browser acceptance harness.
 window.__kingrt = { mesh, get peers() { return peers; }, get joined() { return joined; }, get stream() { return stream; } };
+
+let unread = 0;
+function setChat(open) {
+  unread = 0;
+  $('unread').hidden = true;
+  $('toggle-chat').setAttribute('aria-expanded', String(open));
+  $('chat').hidden = !open;
+  if (open) {
+    $('messages').scrollTop = $('messages').scrollHeight;
+    $('message').focus();
+  } else if (joined) $('toggle-chat').focus();
+}
+$('toggle-chat').onclick = () => setChat($('chat').hidden);
+$('close-chat').onclick = () => setChat(false);
+$('chat').onkeydown = event => { if (event.key === 'Escape') setChat(false); };
+
+function appendMessage(author, text) {
+  const log = $('messages');
+  const follow = log.scrollHeight - log.scrollTop - log.clientHeight < 32;
+  const row = document.createElement('p');
+  const name = document.createElement('strong');
+  name.textContent = author;
+  row.append(name, text);
+  log.append(row);
+  if (log.childElementCount > 200) log.firstElementChild.remove();
+  if (follow) log.scrollTop = log.scrollHeight;
+  if ($('chat').hidden) { $('unread').textContent = String(++unread); $('unread').hidden = false; }
+}
+mesh.addEventListener('chat', ({ detail }) => {
+  if (!joined) return;
+  const peer = peers.find(value => value.id === detail.peerId);
+  if (peer) appendMessage(peer.name, detail.text);
+});
+$('chat-form').onsubmit = async event => {
+  event.preventDefault();
+  const input = $('message'), draft = input.value, text = draft.trim();
+  if (!joined || !text || $('send').disabled) return;
+  if (![...mesh.links.values()].some(link => link.channel?.readyState === 'open')) {
+    $('chat-status').textContent = 'Wait for a peer to connect, then try again.';
+    return;
+  }
+  const session = mesh.session;
+  $('send').disabled = true;
+  $('chat-status').textContent = '';
+  const accepted = await mesh.publish({ kind: KIND.CHAT, payload: new TextEncoder().encode(text) });
+  if (!joined || session !== mesh.session) return;
+  $('send').disabled = false;
+  if (!accepted) {
+    $('chat-status').textContent = 'Could not queue the message for every link. Check your connection and retry.';
+    return;
+  }
+  appendMessage('You', text);
+  if (input.value === draft) input.value = '';
+  if (!$('chat').hidden) input.focus();
+};

@@ -5,9 +5,11 @@ import { runWaveletAudit } from '../scripts/audit-wavelets.mjs';
 const audit = await runWaveletAudit();
 
 test('preserved native Haar reconstructs aligned luma/chroma and strided odd-tail input', () => {
-  assert.equal(audit.provenance.preservedNativeSourcesMatchManifest, true);
+  assert.equal(audit.provenance.nativeSourcesMatchManifest, true);
+  assert.equal(audit.provenance.nativePatchesMatchUpstream, true);
   assert.equal(audit.provenance.generatedOutputsMatchManifest, true);
-  assert.equal(audit.provenance.wasmMatchesOriginal, true);
+  assert.equal(audit.provenance.wasmMatchesOriginal, false);
+  assert.deepEqual(audit.provenance.patches.map(patch => patch.file), ['patches/0001-closed-loop-temporal-reference.patch']);
   for (const row of audit.native.native2d.filter(row => row.name !== 'unaligned-negative-control')) {
     assert.ok(row.maxError < .0001, `${row.name}: ${row.maxError}`);
   }

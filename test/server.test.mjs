@@ -70,6 +70,7 @@ test('TLS/static host serves bounded browser and WASM assets with the original P
   t.after(() => rm(root, { recursive: true, force: true }));
   await Promise.all(['public', 'src', 'shared', 'codecs'].map(directory => mkdir(join(root, directory))));
   await mkdir(join(root, 'codecs/audio'));
+  await mkdir(join(root, 'codecs/iibin'));
   const wasm = Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]);
   await Promise.all([
     writeFile(join(root, 'public/index.html'), '<!doctype html><title>KingRT</title>'),
@@ -78,6 +79,8 @@ test('TLS/static host serves bounded browser and WASM assets with the original P
     writeFile(join(root, 'codecs/wlvc.js'), 'export const WLVC = true;'),
     writeFile(join(root, 'codecs/wlvc.wasm'), wasm),
     writeFile(join(root, 'codecs/audio/king-audio.wasm'), wasm),
+    writeFile(join(root, 'codecs/iibin/iibin.wasm'), wasm),
+    writeFile(join(root, 'codecs/iibin/private.c'), 'private'),
     writeFile(join(root, 'codecs/audio/private.c'), 'private'),
     writeFile(join(root, 'codecs/private.txt'), 'private'),
     writeFile(join(root, 'secret.env'), 'private'),
@@ -90,13 +93,13 @@ test('TLS/static host serves bounded browser and WASM assets with the original P
   assert.match(index.headers.get('content-security-policy'), /worker-src 'self'/);
   assert.equal(index.headers.get('x-content-type-options'), 'nosniff');
   assert.equal(index.headers.get('referrer-policy'), 'no-referrer');
-  for (const asset of ['/codecs/wlvc.wasm', '/codecs/audio/king-audio.wasm']) {
+  for (const asset of ['/codecs/wlvc.wasm', '/codecs/audio/king-audio.wasm', '/codecs/iibin/iibin.wasm']) {
     const binary = await fetch(origin + asset);
     assert.equal(binary.headers.get('content-type'), 'application/wasm');
     assert.deepEqual(Buffer.from(await binary.arrayBuffer()), wasm);
   }
   for (const path of ['/src/app.mjs', '/shared/example.mjs', '/codecs/wlvc.js']) assert.match((await fetch(origin + path)).headers.get('content-type'), /javascript/);
-  for (const path of ['/secret.env', '/.hidden', '/codecs/private.txt', '/codecs/audio/private.c', '/server/php/head.php', '/src/%2e%2e%2fsecret.env', '/codecs/%2e%2e/secret.env']) assert.equal((await fetch(origin + path)).status, 404, path);
+  for (const path of ['/secret.env', '/.hidden', '/codecs/private.txt', '/codecs/audio/private.c', '/codecs/iibin/private.c', '/server/php/head.php', '/src/%2e%2e%2fsecret.env', '/codecs/%2e%2e/secret.env']) assert.equal((await fetch(origin + path)).status, 404, path);
   assert.equal((await fetch(origin, { method: 'POST' })).status, 405);
   const health = await (await fetch(`${origin}/health`)).json();
   assert.equal(health.runtime, 'php');

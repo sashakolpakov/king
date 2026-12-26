@@ -35,27 +35,32 @@ PHP owns the supervised mesh control plane. Electron is the host dashboard.
    browser Opus engine is the audio codec from the original RTP path; this
    adapter carries its raw packets through encrypted gossip. It does not apply
    the extra King DSP gate, 16 kHz resampling or output compressor. There is no
-   PCM encoding fallback or codec adaptation. Original C++ WLVC encodes RGBA
+   PCM encoding fallback or codec adaptation. Native C++ WLVC encodes RGBA
    frames in a bounded worker.
    The fixed profile is 320×192, quality 60, three DWT levels, native keyframe
    interval eight and a 12 fps capture schedule. Recovery can request a keyframe.
-   There is no automatic quality/bitrate/frame-rate policy or added compression;
-   native codec sources and WASM remain unchanged.
+   There is no automatic quality/bitrate/frame-rate policy or added compression.
+   The encoder reconstructs transmitted coefficients before updating its
+   temporal reference, matching the decoder and avoiding quantization drift.
+   This recorded patch preserves the frame format, transform and decoder.
    WLVC dimensions are DWT/chroma aligned. The page checks bounded header
    metadata; the isolated worker performs full geometry, mode and RLE validation
-   immediately before native decode. The original IIBIN encoder reuses scratch
-   allocation while retaining byte-exact wire output and owned packet buffers.
+   immediately before native decode.
 2. Original media-security code creates AES-GCM protected KPMF envelopes. The
-   inner payload is original IIBIN with authenticated playback metadata.
+   inner payload is IIBIN v1 with authenticated playback metadata. A portable
+   C/WASM codec serializes and validates it, preserving the original wire bytes.
    Original X25519/HKDF key exchange goes over directed peer gossip, not the head.
-3. The original IIBIN gossip codec wraps each bounded binary chunk. The legacy
+3. The same C/WASM IIBIN codec wraps each bounded binary chunk. The legacy
    wire name `sfu/frame` is retained for protocol continuity; it does not imply
    an SFU. The runtime extends that envelope with binary fragmentation metadata
    and a separate complete-frame sequence. No private KR transport header is used.
 4. The original `GossipController` performs TTL forwarding and duplicate
    suppression using the assigned neighbor hints. A wrapper bounds its previously
    unbounded diagnostic event history. Membership checks, input preflight and a
-   finite recent-packet window guard the original generic decoder/controller.
+   finite recent-packet window guard the controller. C validates binary lengths,
+   UTF-8, duplicate/unsafe keys, depth and node counts in one pass before the
+   JavaScript bridge materializes objects. Its fixed heap is 2 MiB per realm.
+   Missing or invalid WASM prevents joining; no JavaScript codec is selected.
    Per-neighbor queues pace chunks against SCTP buffer drainage, prioritize
    control/audio and bound both retained bytes and age. Local video reserves a
    whole frame; forwarded video reserves actual pending fragments because the
@@ -71,10 +76,12 @@ PHP owns the supervised mesh control plane. Electron is the host dashboard.
 ## Server and trust boundary
 
 The head explicitly rejects binary media, media/chat JSON and media-security key
-messages. It has no media decoder, mixer, cache or forwarding API. Local STUN
-performs discovery only. No external STUN/TURN is enabled by default; explicitly
-configured TURN can relay encrypted peer traffic if direct connectivity fails.
-The head still carries no media. See [network configuration](network.md).
+messages. It has no media decoder, mixer, cache or forwarding API. Local and
+optional configured STUN perform discovery only. TURN configuration is rejected;
+browser links exclude relay candidates in signaling and SDP. Failed pairs are
+excluded while alternate peer paths are assigned. An isolated participant gets
+a bounded connection failure; the remaining connected peers continue calling.
+See [network configuration](network.md).
 
 The original pure PHP functions are restored unchanged and hash checked. The
 native King WebSocket extension executes connection admission, send, receive,

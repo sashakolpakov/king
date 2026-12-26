@@ -1,4 +1,4 @@
-import { createHost, localAddresses } from './host.mjs';
+import { createHost } from './host.mjs';
 import runtime from '../desktop/runtime.cjs';
 
 function port(name, fallback) {
@@ -17,11 +17,13 @@ try {
     ...phpRuntime,
   });
   await head.start();
-  console.log(`KingRT is running.\n  This computer: http://localhost:${head.address().port}`);
-  for (const ip of localAddresses()) console.log(`  Local network: https://${ip}:${head.address('https').port}`);
+  console.log('KingRT is running.');
+  if (head.loopback) console.log(`  This computer: http://${head.loopback}:${head.address().port}`);
+  for (const address of head.lanAddresses) console.log(`  Local network: https://${address}:${head.address('https').port}`);
   if (head.stunAddress()) console.log(`  Local connectivity discovery: UDP ${head.stunAddress().port}`);
   console.log(phpRuntime.socketRuntime === 'king' ? '  Control sockets: original native King extension.' : '  Development adapter: PHP streams. Native King sockets are not in use.');
-  console.log('LAN devices: trust this host’s certificate first. See docs/network.md.\nPress Ctrl+C to stop.');
+  if (head.lanAddresses.length) console.log('LAN devices: trust this host’s certificate first. See docs/network.md.');
+  console.log('Press Ctrl+C to stop.');
   let stopping = false;
   const stop = async () => { if (stopping) return; stopping = true; await head.stop(); };
   process.once('SIGINT', stop); process.once('SIGTERM', stop);

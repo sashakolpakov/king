@@ -8,11 +8,12 @@ const net = require('node:net');
 const root = path.resolve(__dirname, '..');
 const packaged = process.argv.includes('--packaged');
 const arch = process.arch;
+const outputDir = path.resolve(root, process.env.KINGRT_AUDIT_DIR || 'dist');
 const candidates = process.platform === 'darwin'
-  ? [`dist/mac${arch === 'arm64' ? '-arm64' : ''}/KingRT.app/Contents/MacOS/KingRT`]
+  ? [`mac${arch === 'arm64' ? '-arm64' : ''}/KingRT.app/Contents/MacOS/KingRT`]
   : process.platform === 'win32'
-    ? [`dist/win${arch === 'arm64' ? '-arm64' : ''}-unpacked/KingRT.exe`]
-    : [`dist/linux${arch === 'arm64' ? '-arm64' : ''}-unpacked/kingrt`];
+    ? [`win${arch === 'arm64' ? '-arm64' : ''}-unpacked/KingRT.exe`]
+    : [`linux${arch === 'arm64' ? '-arm64' : ''}-unpacked/kingrt`];
 
 async function availablePort() {
   const server = net.createServer();
@@ -24,7 +25,7 @@ async function availablePort() {
 
 async function main() {
   const binary = packaged
-    ? candidates.map(candidate => path.join(root, candidate)).find(candidate => fs.existsSync(candidate))
+    ? candidates.map(candidate => path.join(outputDir, candidate)).find(candidate => fs.existsSync(candidate))
     : require('electron');
   if (!binary) throw new Error(`Packaged application missing. Expected ${candidates.join(' or ')}`);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'kingrt-desktop-smoke-'));

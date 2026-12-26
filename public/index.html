@@ -1,30 +1,149 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#15161d"><title>KingRT — a room for your people</title>
-  <link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="stylesheet" href="/style.css">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#121219">
+  <title>KingRT · Join a room</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <header><a class="brand" href="/" aria-label="KingRT home"><span class="crown">♛</span>King<span>RT</span></a><div class="head-status"><span class="dot"></span><span id="connection">Local mesh calls</span></div></header>
+  <header>
+    <div class="brand"><img src="/icon.svg" alt="" width="34" height="34">King<span>RT</span></div>
+    <nav id="help" aria-label="Help">
+      <a href="/connection-test.html" target="_blank" rel="noopener"><svg aria-hidden="true"><use href="/icons.svg#network"/></svg>Connection test</a>
+      <a id="setup-link" href="/setup.html" target="_blank" rel="noopener"><svg aria-hidden="true"><use href="/icons.svg#help"/></svg>Setup</a>
+    </nav>
+    <div id="live" hidden><span id="connection" role="status"></span><time id="duration">00:00</time></div>
+  </header>
   <main>
-    <section id="lobby" class="lobby">
-      <div class="intro"><span class="eyebrow">A LITTLE CLOSER, FROM ANYWHERE</span><h1>A room for<br>your people<span>.</span></h1><p>Good conversations need a little space.<br>Make yours, share a link, and settle in.</p>
-        <div class="preview"><video id="preview" autoplay muted playsinline></video><div id="preview-placeholder" class="preview-placeholder"><span>♛</span><p>Your seat is ready</p><button id="preview-button" class="subtle" type="button">Check camera & microphone</button></div><span class="preview-label">You · before you join</span></div>
+    <section id="lobby" class="lobby" aria-labelledby="lobby-title">
+      <div id="secure-notice" class="notice" hidden>
+        This call needs a secure connection. Open the host’s HTTPS invite or use localhost on the host computer.
+        <a href="/setup.html" target="_blank" rel="noopener">Connection setup</a>
       </div>
-      <form id="join-form" class="join-card"><span class="eyebrow">COME ON IN</span><h2>Make yourself at home.</h2><p>Up to 10 people. One shared room.</p><label for="name">Your name</label><input id="name" name="name" autocomplete="given-name" placeholder="What should we call you?" maxlength="40" required>
-        <label for="room">Room</label><div class="room-field"><span>#</span><input id="room" name="room" pattern="[a-zA-Z0-9_\-]{1,80}" maxlength="80" required aria-describedby="room-hint"></div><small id="room-hint">Anyone with the room link can join.</small>
-        <div class="device-options"><label><input id="microphone" type="checkbox" checked> Microphone</label><label><input id="camera" type="checkbox" checked> Camera</label></div>
-        <button id="join" class="primary" type="submit">Join room <span>↗</span></button><p id="join-error" class="error" role="alert"></p>
-        <div class="card-note"><span>◈</span><span>Connected through your peers.<br>Your host coordinates the room.</span></div>
+      <div class="device-panel">
+        <div class="preview">
+          <video id="preview" autoplay muted playsinline hidden></video>
+          <span class="preview-label" id="preview-label">Preview off</span>
+          <label id="mic-check" hidden>Mic <meter id="level" min="0" max="1" value="0"></meter></label>
+          <button id="preview-button" disabled type="button">
+            <svg aria-hidden="true"><use href="/icons.svg#camera"/></svg><span id="preview-action">Check devices</span>
+          </button>
+        </div>
+        <div class="device-options">
+          <label><svg aria-hidden="true"><use href="/icons.svg#mic"/></svg>Microphone<input id="microphone" type="checkbox" role="switch" checked disabled></label>
+          <label><svg aria-hidden="true"><use href="/icons.svg#camera"/></svg>Camera<input id="camera" type="checkbox" role="switch" checked disabled></label>
+        </div>
+      </div>
+      <form id="join-form" class="join-card">
+        <h1 id="lobby-title">Join a room</h1>
+        <p id="lobby-hint">Use the room below or paste an invite link.</p>
+        <label for="name">Your name</label>
+        <div class="field">
+          <svg aria-hidden="true"><use href="/icons.svg#user"/></svg>
+          <input id="name" autocomplete="given-name" placeholder="Enter your name" maxlength="40" required>
+        </div>
+        <div class="field-heading">
+          <label for="room">Room name or invite link</label>
+          <button type="button" id="new-room" disabled><svg aria-hidden="true"><use href="/icons.svg#refresh"/></svg>New room</button>
+        </div>
+        <div class="field">
+          <svg aria-hidden="true"><use href="/icons.svg#room"/></svg>
+          <input id="room" maxlength="2048" autocomplete="off" placeholder="Room name or link" autocapitalize="none" spellcheck="false" required>
+        </div>
+        <p id="join-error" class="error" role="alert"></p>
+        <p id="join-progress" role="status"></p>
+        <button id="join" class="primary" type="submit" disabled>
+          <span id="join-label">Join room</span><svg aria-hidden="true"><use href="/icons.svg#arrow"/></svg>
+        </button>
+        <button id="listen" type="button" class="subtle" disabled><svg aria-hidden="true"><use href="/icons.svg#listen"/></svg>Join as listener</button>
+        <button id="cancel" type="button" class="subtle" hidden>Cancel</button>
+        <noscript>Enable JavaScript to make calls with KingRT.</noscript>
       </form>
     </section>
-    <section id="call" class="call" hidden><div class="room-heading"><div><span class="eyebrow">YOU’RE IN GOOD COMPANY</span><h1 id="room-title">Your room</h1></div><button id="invite" class="subtle">Copy invite link ↗</button></div>
-      <div id="tiles" class="tiles"><article class="tile local-tile" id="local-tile"><video id="local-video" autoplay muted playsinline></video><div class="tile-placeholder">You</div><div class="tile-label"><span id="local-name">You</span><span id="local-flags"></span></div></article></div>
-      <div class="call-footer"><div id="room-status" aria-live="polite">Connecting to your people…</div><div class="controls"><button id="toggle-mic" aria-pressed="true">Mic on</button><button id="toggle-camera" aria-pressed="true">Camera on</button><button id="resume-audio" hidden>Enable sound</button><button id="leave" class="danger">Leave room</button></div><details class="diagnostics"><summary>Connection details</summary><p id="stats">Waiting for peers</p><button id="repair" class="subtle">Repair connections</button></details></div>
+    <section id="call" hidden aria-labelledby="room-title">
+      <div class="room-heading">
+        <div>
+          <h1 id="room-title" tabindex="-1"></h1>
+          <div id="room-status" aria-live="polite"></div>
+        </div>
+        <button id="invite" class="primary"><svg aria-hidden="true"><use href="/icons.svg#link"/></svg>Invite</button>
+      </div>
+      <div class="stage">
+        <div id="tiles" class="tiles">
+          <article class="tile local-tile" id="local-tile">
+            <video id="local-video" autoplay muted playsinline></video>
+            <div class="tile-placeholder" id="local-avatar"></div>
+            <div class="tile-label"><span id="local-name">You</span><span id="local-flags"></span></div>
+          </article>
+        </div>
+        <aside id="chat" class="panel" aria-label="Room chat" hidden>
+          <div class="panel-heading">
+            <h2>Room chat</h2>
+            <button class="icon-button" id="close-chat" aria-label="Close chat"><svg aria-hidden="true"><use href="/icons.svg#close"/></svg></button>
+          </div>
+          <small>Encrypted · Clears when you leave</small>
+          <div id="messages" role="log" aria-label="Messages"></div>
+          <small id="chat-status" role="status"></small>
+          <form id="chat-form">
+            <input id="message" aria-label="Message everyone" placeholder="Message everyone" maxlength="1000" autocomplete="off" required>
+            <button id="send" class="primary" aria-label="Send"><svg aria-hidden="true"><use href="/icons.svg#send"/></svg></button>
+          </form>
+        </aside>
+      </div>
+      <div class="controls" aria-label="Call controls" role="group">
+        <button id="toggle-mic" aria-pressed="true" aria-label="Microphone">
+          <svg aria-hidden="true"><use href="/icons.svg#mic"/></svg><span id="mic-label">Mic on</span>
+        </button>
+        <button id="toggle-camera" aria-pressed="true" aria-label="Camera">
+          <svg aria-hidden="true"><use href="/icons.svg#camera"/></svg><span id="camera-label">Camera on</span>
+        </button>
+        <button id="toggle-chat" aria-expanded="false" aria-controls="chat">
+          <svg aria-hidden="true"><use href="/icons.svg#chat"/></svg><span>Chat</span><b id="unread" hidden></b>
+        </button>
+        <button id="details" aria-haspopup="dialog"><svg aria-hidden="true"><use href="/icons.svg#network"/></svg><span>Mesh</span></button>
+        <button id="leave"><svg aria-hidden="true"><use href="/icons.svg#leave"/></svg><span>Leave</span></button>
+      </div>
+      <button id="resume-audio" class="primary" hidden>Enable sound</button>
+      <dialog id="invite-dialog" class="panel" aria-labelledby="invite-heading">
+        <div class="panel-heading">
+          <h2 id="invite-heading">Invite people</h2>
+          <form method="dialog"><button class="icon-button" aria-label="Close invite"><svg aria-hidden="true"><use href="/icons.svg#close"/></svg></button></form>
+        </div>
+        <label for="address" id="address-label">Share on</label>
+        <select id="address"></select>
+        <label for="invite-url">Room link</label>
+        <input id="invite-url" readonly>
+        <p id="invite-hint"></p>
+        <button id="copy-link" class="primary">Copy invite link</button>
+        <small id="copy-status" role="status"></small>
+        <a id="invite-setup" href="/setup.html" target="_blank" rel="noopener">Guest connection setup</a>
+      </dialog>
+      <dialog id="mesh-dialog" class="panel" aria-labelledby="mesh-heading">
+        <div class="panel-heading">
+          <h2 id="mesh-heading">Gossip mesh</h2>
+          <form method="dialog"><button class="icon-button" aria-label="Close details"><svg aria-hidden="true"><use href="/icons.svg#close"/></svg></button></form>
+        </div>
+        <p>Direct neighbors pass encrypted packets along to the rest of the room.</p>
+        <dl class="metrics">
+          <div><dt>Open links</dt><dd id="links"></dd></div>
+          <div><dt>Hop limit</dt><dd id="ttl"></dd></div>
+          <div><dt>Forwarded</dt><dd id="forwarded"></dd></div>
+        </dl>
+        <ul id="peer-list"></ul>
+        <p id="stats"></p>
+        <button id="repair" class="subtle">Repair connections</button>
+        <small id="repair-status" role="status"></small>
+      </dialog>
     </section>
-    <div id="secure-notice" class="notice" hidden>Camera and microphone need a secure connection. Open this host’s HTTPS address and trust its certificate. <a href="/setup.html">Connection setup</a></div>
-    <div id="toast" class="toast" role="status" hidden></div>
-  </main><footer><span>A SMALL ROOM. A BETTER CONNECTION.</span><a href="/setup.html">Hosting & connection setup ↗</a></footer>
+    <div id="toast" role="status" hidden></div>
+  </main>
+  <footer id="footer">
+    <span><svg aria-hidden="true"><use href="/icons.svg#lock"/></svg>Encrypted calls</span>
+    <span><svg aria-hidden="true"><use href="/icons.svg#users"/></svg>Up to 10 people</span>
+  </footer>
   <script type="module" src="/src/app.js"></script>
-</body></html>
+</body>
+</html>

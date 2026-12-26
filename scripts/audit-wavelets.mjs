@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { inspectWlvcSources } from './wlvc-provenance.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const digest = async path => createHash('sha256').update(await readFile(join(root, path))).digest('hex');
@@ -18,14 +19,19 @@ export async function runWaveletAudit() {
       join(root, 'codecs/native/quantize.cpp'), '-o', binary], { timeout: 30000 });
     const native = JSON.parse(execFileSync(binary, [], { encoding: 'utf8', timeout: 10000 }));
     const manifest = JSON.parse(await readFile(join(root, 'codecs/wlvc-build.json'), 'utf8'));
+    const verified = await inspectWlvcSources(root);
     const sourcePaths = Object.keys(manifest.sources).map(path => `codecs/${path}`);
     const paths = [...sourcePaths, 'codecs/wlvc.js', 'codecs/wlvc.wasm'];
     const hashes = Object.fromEntries(await Promise.all(paths.map(async path => [path, await digest(path)])));
     return {
-      schema: 2, generatedAt: new Date().toISOString(), syntheticSignalsOnly: true,
-      scope: 'Shipped native Haar and quantizer compiled directly. All preserved native sources and generated outputs checked against the build manifest. No browser, call, camera or microphone capture.',
+      schema: 3, generatedAt: new Date().toISOString(), syntheticSignalsOnly: true,
+      scope: 'Shipped native Haar and quantizer compiled directly. Native sources checked against upstream plus recorded patches, and generated outputs against the build manifest. No browser, call, camera or microphone capture.',
       provenance: { upstreamCommit: manifest.upstream.commit, hashes,
-        preservedNativeSourcesMatchManifest: sourcePaths.every(path => hashes[path] === manifest.sources[path.replace('codecs/', '')]),
+        nativeSourcesMatchManifest: sourcePaths.every(path => hashes[path] === manifest.sources[path.replace('codecs/', '')]),
+        nativePatchesMatchUpstream: JSON.stringify(manifest.upstream) === JSON.stringify(verified.upstream)
+          && JSON.stringify(manifest.patches) === JSON.stringify(verified.patches)
+          && JSON.stringify(manifest.sources) === JSON.stringify(verified.sources),
+        patches: verified.patches,
         generatedOutputsMatchManifest: Object.entries(manifest.outputs).every(([path, hash]) => hashes[`codecs/${path}`] === hash),
         wasmMatchesOriginal: hashes['codecs/wlvc.wasm'] === manifest.upstream.originalGeneratedSha256['wlvc.wasm'] },
       native,

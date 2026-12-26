@@ -6,12 +6,24 @@ import { X509Certificate, createPrivateKey, randomUUID } from 'node:crypto';
 import selfsigned from 'selfsigned';
 import { createCoordinator } from './coordinator.mjs';
 import { createStunServer } from './stun.mjs';
+import { peerIceServers } from '../shared/ice.js';
 
 const certificateTasks = new Map();
 const DAY = 86_400_000;
 
 export function localAddresses() {
   return [...new Set(Object.values(networkInterfaces()).flat().filter(x => x && !x.internal && x.family === 'IPv4').map(x => x.address))];
+}
+
+// Keep the dashboard, CLI and /api/config on the same set of reachable addresses.
+// A specific bind cannot accept calls on every Wi-Fi, Ethernet and VPN interface.
+export function inviteAddresses(host, addresses = localAddresses()) {
+  if (host === '0.0.0.0' || host === '::') return { loopback: 'localhost', lanAddresses: [...new Set(addresses)] };
+  const address = isIP(host) === 6 ? `[${host}]` : host;
+  if (/^localhost\.?$/i.test(host) || host === '::1' || (isIP(host) === 4 && host.startsWith('127.'))) {
+    return { loopback: address, lanAddresses: [] };
+  }
+  return { loopback: null, lanAddresses: [address] };
 }
 
 async function atomicWrite(path, text, mode) {
@@ -146,16 +158,19 @@ export function loadCertificates(dataDir, options = {}) {
 
 export async function createHost({ port = 8080, httpsPort = 8443, host = '0.0.0.0', dataDir = join(process.cwd(), '.kingrt', 'tls'), iceServers = [], stun = true, stunPort = 0, certFile, keyFile, ...options } = {}) {
   if (Boolean(certFile) !== Boolean(keyFile)) throw Error('Set both KINGRT_TLS_CERT and KINGRT_TLS_KEY.');
-  if (!Array.isArray(iceServers)) throw new TypeError('ICE servers must be a JSON array.');
+  iceServers = peerIceServers(iceServers);
   if (typeof stun !== 'boolean') throw new TypeError('Local STUN must be enabled or disabled explicitly.');
-  const tls = certFile ? { cert: await readFile(certFile, 'utf8'), key: await readFile(keyFile, 'utf8') } : await loadCertificates(dataDir, { host, addresses: options.lanAddresses ?? localAddresses() });
+  const addresses = options.lanAddresses ?? localAddresses();
+  const { loopback, lanAddresses } = inviteAddresses(host, addresses);
+  const tls = certFile ? { cert: await readFile(certFile, 'utf8'), key: await readFile(keyFile, 'utf8') } : await loadCertificates(dataDir, { host, addresses });
   if (!new X509Certificate(tls.cert).checkPrivateKey(createPrivateKey(tls.key))) throw new Error('The configured TLS private key does not match its certificate');
   const advertisedIce = [...iceServers];
-  const coordinator = createCoordinator({ ...options, port, host, iceServers: advertisedIce,
+  const coordinator = createCoordinator({ ...options, port, host, lanAddresses, iceServers: advertisedIce,
     https: { ...tls, port: httpsPort, host }, publicCertificate: tls.ca || tls.cert,
     certificateFingerprint: tls.fingerprint || new X509Certificate(tls.cert).fingerprint256,
   });
-  const stunServer = stun ? createStunServer({ port: stunPort, host: isIP(host) === 4 ? host : '0.0.0.0' }) : null;
+  const stunHost = isIP(host) === 4 ? host : loopback && host !== '::' ? '127.0.0.1' : '0.0.0.0';
+  const stunServer = stun ? createStunServer({ port: stunPort, host: stunHost }) : null;
   const startCoordinator = coordinator.start, stopCoordinator = coordinator.stop;
   let lifecycle = Promise.resolve(), started = false;
   const serialize = operation => {
@@ -164,6 +179,7 @@ export async function createHost({ port = 8080, httpsPort = 8443, host = '0.0.0.
     return result;
   };
   return Object.assign(coordinator, {
+    loopback, lanAddresses,
     stunAddress: () => stunServer?.address() ?? null,
     start: () => serialize(async () => {
       if (started) return coordinator;
@@ -174,8 +190,7 @@ export async function createHost({ port = 8080, httpsPort = 8443, host = '0.0.0.
           // A local Binding service supplies an IPv4 candidate even when a
           // browser's IP policy withholds its private host candidates. It
           // carries no call packets and contacts no external STUN service.
-          const addresses = isIP(host) === 4 && host !== '0.0.0.0' ? [host] : options.lanAddresses ?? localAddresses();
-          const ipv4 = [...new Set(addresses.filter(address => isIP(address) === 4))];
+          const ipv4 = stunHost === '0.0.0.0' ? [...new Set(addresses.filter(address => isIP(address) === 4))] : [stunHost];
           if (!ipv4.length) ipv4.push('127.0.0.1');
           advertisedIce.push({ urls: ipv4.map(address => `stun:${address}:${stunServer.address().port}`) });
         }

@@ -34,6 +34,22 @@ For the smaller fidelity scenario:
 KINGRT_BROWSER_MAX_PEERS=3 KINGRT_BROWSER_FIDELITY=1 node --test test/kingrt-browser.spec.mjs
 ```
 
+For the peer-only connectivity acceptance gate:
+
+```sh
+npm run test:browser -- --test-name-pattern='peer-only mesh'
+```
+
+Four generated participants use the native PHP/King head. The fixture suppresses
+candidate exchange for selected pairs, waits for normal failed-link discovery,
+and requires fresh real Opus playback and rendered WLVC from every origin after
+repair. It also isolates one participant, checks the visible connection failure,
+and requires the other three to keep delivering. Selected ICE pairs must be
+non-relay. The report is `test-results/peer-connectivity-proof.json`. This fixture
+models unavailable links; it does not establish reachability through real NATs
+or firewalls. Restricted runners that cannot open local listeners cannot execute
+this gate.
+
 Automated tests use generated canvas/audio in sandboxed browsers. They neither
 request physical camera/microphone access nor establish physical audibility,
 ten-device Wi-Fi capacity or Windows compatibility. The background-tab fixture

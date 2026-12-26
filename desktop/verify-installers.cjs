@@ -33,14 +33,18 @@ function archiveFiles(tool, file) {
 
 async function verify() {
   run(process.execPath, [path.join(__dirname, 'audit.cjs')]);
-  const tool = await prepare();
-  const proofPath = path.join(root, 'test-results', 'packaging-proof.json');
+  const outputDir = path.resolve(root, process.env.KINGRT_AUDIT_DIR || 'dist');
+  const reportDir = process.env.KINGRT_AUDIT_DIR ? outputDir : path.join(root, 'test-results');
+  const proofPath = path.join(reportDir, 'packaging-proof.json');
   const proof = JSON.parse(fs.readFileSync(proofPath));
+  if (!proof.installers.length) throw new Error('No installers found in ' + outputDir);
+  const macZip = file => process.platform === 'darwin' && file.endsWith('.zip');
+  const tool = proof.installers.every(item => macZip(item.file)) ? null : await prepare();
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'kingrt-installers-'));
   const results = [];
   try {
     for (const installer of proof.installers) {
-      const file = path.join(root, 'dist', installer.file);
+      const file = path.join(outputDir, installer.file);
       const arm = installer.file.includes('arm64');
       const platform = installer.file.includes('-win-') ? `windows-${arm ? 'arm64' : 'x64'}`
         : installer.file.includes('-mac-') ? `mac-${arm ? 'arm64' : 'x64'}` : `linux-${arm ? 'arm64' : 'x64'}`;
@@ -48,7 +52,10 @@ async function verify() {
       if (!unpacked) throw new Error(`Unpacked application missing for ${installer.file}`);
       const extracted = path.join(temporary, `${installer.file}.asar`);
       let container = file, entries, extract;
-      if (installer.file.endsWith('.exe')) {
+      if (macZip(file)) {
+        entries = run('/usr/bin/unzip', ['-Z1', file]).split(/\r?\n/).filter(entry => entry && !entry.endsWith('/'));
+        extract = (entry, output) => run('/usr/bin/unzip', ['-p', file, entry], output);
+      } else if (installer.file.endsWith('.exe')) {
         const archive = archiveFiles(tool, file).find(entry => /app-(?:64|arm64)\.7z$/.test(entry));
         if (!archive) throw new Error(`NSIS application archive missing: ${installer.file}`);
         const nested = path.join(temporary, `${installer.file}.7z`);

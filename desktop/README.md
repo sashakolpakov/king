@@ -2,8 +2,10 @@
 
 The release layout includes the browser assets, original WLVC WASM, Electron's Node runtime, a private PHP CLI with sodium, the original native King extension and a host dashboard. PHP scripts and native binaries live outside ASAR so the real PHP process can read and execute them. Packaged startup requires the checksum-sealed native runtime; it cannot fall back to PHP streams or a PHP installation on `PATH`.
 
-Current application sources have no rebuilt, validated installer. Existing ZIPs
-contain superseded implementations and must not be treated as current releases.
+The local Apple silicon build lives in `release/` when present. The ZIPs in
+`dist/` contain superseded implementations. The local build is ad-hoc signed
+and has no notarization. Its packaged launch and live calls need verification
+on a machine that allows local listeners and browser processes.
 The call uses fixed compiled WLVC and Opus; KWA1 is a separate prototype. See
 [current validation](../docs/kingrt-validation.md) before interpreting old package
 or browser reports.
@@ -18,7 +20,7 @@ case. Other target builds require successful execution on their own runners.
 
 | System | Package | Installation |
 | --- | --- | --- |
-| macOS Apple silicon | Existing ZIP superseded | Await fixed-codec validation and a rebuilt package. |
+| macOS Apple silicon | Local test build | Open `release/mac-arm64/KingRT.app` or extract the ZIP in `release/`. |
 | macOS Intel | Not built for 0.3.0 | Requires a native x64 runtime and execution check. |
 | Windows | Blocked for 0.3.0 | Requires a real native King port and verified runtime before NSIS packaging. |
 | Linux / Debian / Ubuntu | Not built for 0.3.0 | AppImage and DEB targets require a native build, ABI/dependency audit and execution check. |
@@ -32,6 +34,17 @@ Port conflicts appear in the dashboard. Change the HTTP and HTTPS ports under **
 Advanced network configuration also applies to desktop launches: `KINGRT_LOCAL_STUN=0` disables the local UDP discovery service, and `KINGRT_STUN_PORT=3478` selects a fixed UDP port for a firewall rule. The default `0` chooses a free UDP port. Set these environment variables when launching KingRT from a shell.
 
 The dashboard exposes network addresses and starts or stops the coordinator. Media and microphone permissions belong to the system browser. Quitting disconnects signaling and releases the ports. Windows uninstallation preserves local settings and certificates; remove the application's user data directory if you need to reset the host identity.
+
+## Check a local package
+
+Run these commands from the project root for builds placed in `release/`.
+The first checks the packaged source and ZIP contents. The second requires a
+desktop session and permission to bind local TCP and UDP ports.
+
+```sh
+KINGRT_AUDIT_DIR=release node desktop/verify-installers.cjs
+KINGRT_AUDIT_DIR=release node desktop/smoke.cjs --packaged
+```
 
 ## Build
 

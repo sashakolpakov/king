@@ -49,7 +49,7 @@ test('host creates stable local trust, verifies HTTPS, and exposes only the publ
   const config = await (await fetch(url + '/api/config')).json();
   assert.equal(config.certificateFingerprint, trust.fingerprint256);
   assert.equal(config.httpsPort, host.address('https').port);
-  assert.ok(Array.isArray(config.lanAddresses));
+  assert.deepEqual(config.lanAddresses, [], 'a loopback-only host cannot offer LAN invites');
   assert.deepEqual(config.iceServers, [{ urls: [`stun:127.0.0.1:${host.stunAddress().port}`] }]);
   for (const path of ['/key.pem', '/ca-key.pem', '/.kingrt/tls/key.pem', '/server/host.mjs']) assert.equal((await fetch(url + path)).status, 404);
   const reused = await loadCertificates(dataDir);
